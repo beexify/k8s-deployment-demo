@@ -8,6 +8,7 @@
 
 頁面功能包含：
 - 即時模擬 **RollingUpdate**、**Recreate** 與 **同步並排對比 (Side-by-Side)**
+- 支援切換 **ReplicaSet 視角**（邏輯副本控制器視角）與 **Node 視角**（Worker Node 分散排程與 CPU / Memory 資源配置視角）
 - 動態調整 `replicas`、`maxSurge`、`maxUnavailable` 參數，觀察 Pod 生命週期、Service 流量導向與 `503` 服務中斷差異
 - 時間軸可用性圖表、原理比較表，以及與參數即時同步的 YAML 範例
 

@@ -518,6 +518,93 @@
       gap: 8px;
     }
 
+    .view-switcher-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background-color: var(--inset);
+      border: 1px solid var(--border);
+    }
+
+    @media (min-width: 768px) {
+      .view-switcher-bar {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+    }
+
+    .view-switcher-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .view-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+
+    .view-btn.active {
+      background-color: var(--primary);
+      color: var(--primary-fg);
+    }
+
+    .node-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    @media (min-width: 768px) {
+      .node-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+      }
+    }
+
+    .node-grid-compare {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    .node-pods-compare {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    @media (min-width: 640px) {
+      .node-pods-compare {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .res-bar-track {
+      height: 6px;
+      border-radius: 999px;
+      background-color: var(--inset);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .res-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 240ms ease, background-color 240ms ease;
+    }
+
     .pod-card {
       border-radius: 8px;
       border: 1px solid var(--border);
@@ -820,6 +907,22 @@
           </div>
         </div>
 
+        <!-- View Mode Switcher -->
+        <div class="view-switcher-bar">
+          <div class="view-switcher-group">
+            <span class="muted-xs" style="font-weight: 600;">檢視視角：</span>
+            <div role="group" aria-label="檢視視角切換" class="speed-group">
+              <button id="view-replicaset" type="button" data-view="replicaset" aria-pressed="true" class="view-btn active">
+                ReplicaSet 視角
+              </button>
+              <button id="view-node" type="button" data-view="node" aria-pressed="false" class="view-btn">
+                Node 視角
+              </button>
+            </div>
+          </div>
+          <span id="view-mode-desc" class="muted-xs">邏輯控制視角：依舊版 (v1) 與新版 (v2) ReplicaSet 分組，觀察 Deployment Controller 如何控制副本數擴縮。</span>
+        </div>
+
         <!-- Parameters & Presets -->
         <div style="display: flex; flex-direction: column; gap: 12px;">
           <div id="presets-row" class="presets-row">
@@ -1024,10 +1127,41 @@
       // 1. State Machine Generators
       // =========================================================================
 
+      var WORKER_NODES = [
+        { id: 'worker-node-1', zone: 'zone-a', cpuCapM: 400, memCapMi: 512 },
+        { id: 'worker-node-2', zone: 'zone-b', cpuCapM: 400, memCapMi: 512 },
+        { id: 'worker-node-3', zone: 'zone-c', cpuCapM: 400, memCapMi: 512 }
+      ];
+      var POD_CPU_REQ_M = 100;
+      var POD_MEM_REQ_MI = 128;
+
       function clonePods(list) {
         return list.map(function (p) {
-          return { id: p.id, version: p.version, status: p.status };
+          return { id: p.id, version: p.version, status: p.status, node: p.node };
         });
+      }
+
+      function pickLeastLoadedNode(oldPods, newPods) {
+        var counts = {};
+        for (var i = 0; i < WORKER_NODES.length; i++) {
+          counts[WORKER_NODES[i].id] = 0;
+        }
+        var all = oldPods.concat(newPods);
+        for (var j = 0; j < all.length; j++) {
+          if (all[j].node && Object.prototype.hasOwnProperty.call(counts, all[j].node)) {
+            counts[all[j].node]++;
+          }
+        }
+        var bestNode = WORKER_NODES[0].id;
+        var bestCount = counts[bestNode];
+        for (var k = 1; k < WORKER_NODES.length; k++) {
+          var nid = WORKER_NODES[k].id;
+          if (counts[nid] < bestCount) {
+            bestCount = counts[nid];
+            bestNode = nid;
+          }
+        }
+        return bestNode;
       }
 
       function computeMetrics(oldPods, newPods, replicas) {
@@ -1063,10 +1197,15 @@
         var minAvailable = Math.max(0, replicas - maxUnavailable);
 
         var oldPods = [];
-        for (var i = 1; i <= replicas; i++) {
-          oldPods.push({ id: 'v1-' + i, version: 'v1', status: 'ready' });
-        }
         var newPods = [];
+        for (var i = 1; i <= replicas; i++) {
+          oldPods.push({
+            id: 'v1-' + i,
+            version: 'v1',
+            status: 'ready',
+            node: pickLeastLoadedNode(oldPods, newPods)
+          });
+        }
         var nextNewIdx = 1;
         var steps = [];
 
@@ -1133,7 +1272,12 @@
             var canScaleDown = Math.max(0, Math.min(m.oldReady, totalReady - minAvailable));
 
             for (var c = 0; c < canCreate; c++) {
-              newPods.push({ id: 'v2-' + (nextNewIdx++), version: 'v2', status: 'creating' });
+              newPods.push({
+                id: 'v2-' + (nextNewIdx++),
+                version: 'v2',
+                status: 'creating',
+                node: pickLeastLoadedNode(oldPods, newPods)
+              });
             }
 
             var markedDown = 0;
@@ -1177,7 +1321,12 @@
         var steps = [];
         var v1Ready = [];
         for (var i = 1; i <= replicas; i++) {
-          v1Ready.push({ id: 'v1-' + i, version: 'v1', status: 'ready' });
+          v1Ready.push({
+            id: 'v1-' + i,
+            version: 'v1',
+            status: 'ready',
+            node: pickLeastLoadedNode(v1Ready, [])
+          });
         }
 
         steps.push({
@@ -1193,7 +1342,7 @@
         });
 
         var v1Term = v1Ready.map(function (p) {
-          return { id: p.id, version: 'v1', status: 'terminating' };
+          return { id: p.id, version: 'v1', status: 'terminating', node: p.node };
         });
         steps.push({
           stepIndex: 1,
@@ -1221,7 +1370,12 @@
 
         var v2Creating = [];
         for (var j = 1; j <= replicas; j++) {
-          v2Creating.push({ id: 'v2-' + j, version: 'v2', status: 'creating' });
+          v2Creating.push({
+            id: 'v2-' + j,
+            version: 'v2',
+            status: 'creating',
+            node: pickLeastLoadedNode([], v2Creating)
+          });
         }
         steps.push({
           stepIndex: 3,
@@ -1236,7 +1390,7 @@
         });
 
         var v2Ready = v2Creating.map(function (p) {
-          return { id: p.id, version: 'v2', status: 'ready' };
+          return { id: p.id, version: 'v2', status: 'ready', node: p.node };
         });
         steps.push({
           stepIndex: 4,
@@ -1259,6 +1413,7 @@
 
       var state = {
         mode: 'rolling',
+        viewMode: 'replicaset',
         replicas: 4,
         maxSurge: 1,
         maxUnavailable: 1,
@@ -1284,6 +1439,7 @@
       var elBtnReset = document.getElementById('btn-reset');
       var elPresetsRow = document.getElementById('presets-row');
       var elBtnTheme = document.getElementById('btn-theme-toggle');
+      var elViewModeDesc = document.getElementById('view-mode-desc');
 
       var elSliderReplicas = document.getElementById('slider-replicas');
       var elSliderSurge = document.getElementById('slider-surge');
@@ -1377,7 +1533,7 @@
       // 5. Panel & Chart Rendering
       // =========================================================================
 
-      function renderPodCard(pod) {
+      function renderPodCard(pod, viewMode) {
         var tintClass = '';
         var statusClass = '';
         var statusBadge = '';
@@ -1403,6 +1559,10 @@
 
         var vBg = pod.version === 'v1' ? 'var(--v1)' : 'var(--v2)';
         var dotAnim = pod.status === 'ready' ? ' status-dot-live' : '';
+        var metaText = viewMode === 'node'
+          ? ('RS-' + pod.version)
+          : (pod.node ? pod.node.replace('worker-', '') : '');
+        var rightMeta = metaText + (pod.status === 'ready' ? ' • 接收流量' : '');
 
         return (
           '<div data-pod-id="' + pod.id + '" data-pod-status="' + pod.status + '" data-pod-version="' + pod.version + '" ' +
@@ -1414,13 +1574,96 @@
               '</div>' +
               '<code style="font-size: 12px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background-color:' + vBg + '; color: var(--primary-fg);">' + pod.version + '</code>' +
             '</div>' +
-            '<div style="margin-top: 4px; display: flex; align-items: center; justify-content: space-between;">' +
+            '<div style="margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px;">' +
               statusBadge +
-              (pod.status === 'ready' ? '<span class="muted-xs">接收流量</span>' : '') +
+              '<span class="muted-xs">' + rightMeta + '</span>' +
             '</div>' +
             probeBar +
           '</div>'
         );
+      }
+
+      function renderReplicaSetLanes(panelId, step) {
+        var v1Html = step.oldPods.length > 0
+          ? step.oldPods.map(function (p) { return renderPodCard(p, 'replicaset'); }).join('')
+          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">已無舊版 v1 Pod</div>';
+
+        var v2Html = step.newPods.length > 0
+          ? step.newPods.map(function (p) { return renderPodCard(p, 'replicaset'); }).join('')
+          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">尚未建立新版 v2 Pod</div>';
+
+        return (
+          '<div class="stage-layer rs-grid">' +
+            '<div id="rs-v1-' + panelId + '" class="surface-card rs-lane">' +
+              '<div class="rs-head">' +
+                '<div>' +
+                  '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v1（舊版）</div>' +
+                  '<div class="muted-xs"><code>nginx:1.25-alpine</code></div>' +
+                '</div>' +
+                '<code class="badge tint-v1" style="color: var(--text);">' + step.oldPods.length + ' Pod</code>' +
+              '</div>' +
+              '<div class="pods-list">' + v1Html + '</div>' +
+            '</div>' +
+
+            '<div id="rs-v2-' + panelId + '" class="surface-card rs-lane">' +
+              '<div class="rs-head">' +
+                '<div>' +
+                  '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v2（新版）</div>' +
+                  '<div class="muted-xs"><code>nginx:1.27-alpine</code></div>' +
+                '</div>' +
+                '<code class="badge tint-v2" style="color: var(--text);">' + step.newPods.length + ' Pod</code>' +
+              '</div>' +
+              '<div class="pods-list">' + v2Html + '</div>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      function renderNodeLanes(panelId, step, isCompare) {
+        var allPods = step.oldPods.concat(step.newPods);
+        var gridCls = isCompare ? 'node-grid-compare' : 'node-grid';
+        var podsListCls = isCompare ? 'node-pods-compare' : 'pods-list';
+
+        var nodesHtml = WORKER_NODES.map(function (node) {
+          var nodePods = allPods.filter(function (p) { return p.node === node.id; });
+          var usedCpu = nodePods.length * POD_CPU_REQ_M;
+          var usedMem = nodePods.length * POD_MEM_REQ_MI;
+          var pct = Math.min(100, Math.round((usedCpu / node.cpuCapM) * 100));
+          var barColor = pct >= 75 ? 'var(--warning)' : (pct > 0 ? 'var(--primary)' : 'transparent');
+
+          var podsHtml = '';
+          if (nodePods.length > 0) {
+            podsHtml = nodePods.map(function (p) { return renderPodCard(p, 'node'); }).join('');
+          } else if (step.metrics.isDowntime) {
+            podsHtml = '<div class="badge tint-error" style="justify-content: center; width: 100%; padding: 10px 8px;">節點清空（無運行中 Pod）</div>';
+          } else {
+            podsHtml = '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">節點閒置（0 Pod）</div>';
+          }
+
+          return (
+            '<div id="' + node.id + '-' + panelId + '" class="surface-card rs-lane">' +
+              '<div class="rs-head">' +
+                '<div>' +
+                  '<div style="font-size: 12px; font-weight: 700;"><code>' + node.id + '</code></div>' +
+                  '<div class="muted-xs"><code>' + node.zone + '</code></div>' +
+                '</div>' +
+                '<code class="badge ' + (nodePods.length > 0 ? 'tint-primary' : '') + '" style="' + (nodePods.length === 0 ? 'background-color: var(--secondary); color: var(--muted);' : '') + '">' + nodePods.length + ' Pod</code>' +
+              '</div>' +
+              '<div style="display: flex; flex-direction: column; gap: 4px;">' +
+                '<div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);">' +
+                  '<span>資源配置</span>' +
+                  '<code style="color: var(--text);">CPU ' + usedCpu + 'm/' + node.cpuCapM + 'm • Mem ' + usedMem + 'Mi/' + node.memCapMi + 'Mi</code>' +
+                '</div>' +
+                '<div class="res-bar-track">' +
+                  '<div class="res-bar-fill" style="width:' + pct + '%; background-color:' + barColor + ';"></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="' + podsListCls + '">' + podsHtml + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        return '<div class="stage-layer ' + gridCls + '">' + nodesHtml + '</div>';
       }
 
       function renderTimelineChartSvg(steps, activeIndex, panelId) {
@@ -1486,7 +1729,7 @@
         );
       }
 
-      function renderPanel(panelId, strategyType, steps, stepIdx) {
+      function renderPanel(panelId, strategyType, steps, stepIdx, isCompare) {
         var step = steps[stepIdx];
         var m = step.metrics;
         var title = strategyType === 'rolling' ? 'RollingUpdate 滾動更新' : 'Recreate 重建更新';
@@ -1501,13 +1744,9 @@
           statusLabel = '降載運行 • ' + m.availabilityPct + '% 可用';
         }
 
-        var v1Html = step.oldPods.length > 0
-          ? step.oldPods.map(renderPodCard).join('')
-          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">已無舊版 v1 Pod</div>';
-
-        var v2Html = step.newPods.length > 0
-          ? step.newPods.map(renderPodCard).join('')
-          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">尚未建立新版 v2 Pod</div>';
+        var lanesHtml = state.viewMode === 'node'
+          ? renderNodeLanes(panelId, step, isCompare)
+          : renderReplicaSetLanes(panelId, step);
 
         var stepButtonsHtml = '';
         for (var i = 0; i < steps.length; i++) {
@@ -1546,29 +1785,7 @@
                 downtimeBlockHtml +
               '</div>' +
 
-              '<div class="stage-layer rs-grid">' +
-                '<div id="rs-v1-' + panelId + '" class="surface-card rs-lane">' +
-                  '<div class="rs-head">' +
-                    '<div>' +
-                      '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v1（舊版）</div>' +
-                      '<div class="muted-xs"><code>nginx:1.25-alpine</code></div>' +
-                    '</div>' +
-                    '<code class="badge tint-v1" style="color: var(--text);">' + step.oldPods.length + ' Pod</code>' +
-                  '</div>' +
-                  '<div class="pods-list">' + v1Html + '</div>' +
-                '</div>' +
-
-                '<div id="rs-v2-' + panelId + '" class="surface-card rs-lane">' +
-                  '<div class="rs-head">' +
-                    '<div>' +
-                      '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v2（新版）</div>' +
-                      '<div class="muted-xs"><code>nginx:1.27-alpine</code></div>' +
-                    '</div>' +
-                    '<code class="badge tint-v2" style="color: var(--text);">' + step.newPods.length + ' Pod</code>' +
-                  '</div>' +
-                  '<div class="pods-list">' + v2Html + '</div>' +
-                '</div>' +
-              '</div>' +
+              lanesHtml +
             '</div>' +
 
             '<div class="metrics-grid">' +
@@ -1744,16 +1961,16 @@
       function renderStageOnly() {
         stopTrafficAnimation();
         if (state.mode === 'rolling') {
-          elStage.innerHTML = renderPanel('main', 'rolling', state.rollingSteps, state.currentTick);
+          elStage.innerHTML = renderPanel('main', 'rolling', state.rollingSteps, state.currentTick, false);
         } else if (state.mode === 'recreate') {
-          elStage.innerHTML = renderPanel('main', 'recreate', state.recreateSteps, state.currentTick);
+          elStage.innerHTML = renderPanel('main', 'recreate', state.recreateSteps, state.currentTick, false);
         } else {
           var rIdx = Math.min(state.currentTick, state.rollingSteps.length - 1);
           var cIdx = Math.min(state.currentTick, state.recreateSteps.length - 1);
           elStage.innerHTML =
             '<div class="compare-grid">' +
-              renderPanel('rolling', 'rolling', state.rollingSteps, rIdx) +
-              renderPanel('recreate', 'recreate', state.recreateSteps, cIdx) +
+              renderPanel('rolling', 'rolling', state.rollingSteps, rIdx, true) +
+              renderPanel('recreate', 'recreate', state.recreateSteps, cIdx, true) +
             '</div>';
         }
 
@@ -1943,6 +2160,23 @@
           }
           state.currentTick = 0;
           renderAll();
+        });
+      });
+
+      document.querySelectorAll('.view-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.viewMode = btn.getAttribute('data-view');
+          document.querySelectorAll('.view-btn').forEach(function (b) {
+            var active = (b === btn);
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-pressed', String(active));
+          });
+          if (elViewModeDesc) {
+            elViewModeDesc.textContent = state.viewMode === 'node'
+              ? '實體排程視角：依 Worker Node 節點分組，觀察 kube-scheduler 分散排程與 maxSurge 期間的節點 CPU / Memory 資源變化（每 Pod 請求 100m / 128Mi）。'
+              : '邏輯控制視角：依舊版 (v1) 與新版 (v2) ReplicaSet 分組，觀察 Deployment Controller 如何控制副本數擴縮。';
+          }
+          renderStageOnly();
         });
       });
 
