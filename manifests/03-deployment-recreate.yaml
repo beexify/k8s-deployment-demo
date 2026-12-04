@@ -1,0 +1,106 @@
+# ==============================================================================
+# Kubernetes Deployment 範例：Recreate (重建更新)
+# ==============================================================================
+# 說明：
+#   Recreate 策略會在建立任何新版 Pod 之前，先把「所有」現有的舊版 Pod 全部終止。
+#   待舊版 Pod 完全清除後，才一次性建立所有新版 Pod。
+#
+# 特性與取捨：
+#   - 優點：新舊版本「絕對不會同時存在」，也不需要額外的運算資源（無 Surge）。
+#   - 缺點：從開始刪除舊 Pod 到新 Pod 通過 readinessProbe 期間，可用 Pod 數為 0，
+#           會造成可預期的「服務中斷 (Downtime)」。
+#
+# 常見適用場景：
+#   1. 應用程式掛載 ReadWriteOnce (RWO) 的持久化磁碟區 (PVC)，不允許兩個 Pod 同時讀寫鎖定。
+#   2. 資料庫 Schema 變更或檔案格式不相容，無法支援新舊版本同時運行。
+#   3. 單例任務 (Singleton) 或嚴格要求同時只能存在一個版本的內部工具、開發測試環境。
+#
+# 常用操作指令：
+#   1. 套用此範例檔案：
+#      kubectl apply -f deployment-recreate.yaml
+#   2. 觸發重建更新（將映像檔從 v1 升級為 v2，期間會短暫中斷服務）：
+#      kubectl set image deployment/demo-web-app-recreate web=nginx:1.27-alpine
+#   3. 即時觀察更新進度：
+#      kubectl rollout status deployment/demo-web-app-recreate
+#   4. 若需回滾至上一版：
+#      kubectl rollout undo deployment/demo-web-app-recreate
+# ==============================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-web-app-recreate
+  namespace: default
+  labels:
+    app: demo-web-app-recreate
+    env: example
+spec:
+  # 期望維持的 Pod 副本數量
+  replicas: 4
+  revisionHistoryLimit: 5
+
+  selector:
+    matchLabels:
+      app: demo-web-app-recreate
+
+  strategy:
+    # 指定更新策略為 Recreate（重建更新）
+    type: Recreate
+    # 注意：當 strategy.type 為 Recreate 時，絕對不可設定 rollingUpdate 欄位，
+    # 否則 Kubernetes API Server 驗證會失敗並拒絕套用。
+
+  template:
+    metadata:
+      labels:
+        app: demo-web-app-recreate
+        version: v1
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: nginx:1.25-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          env:
+            - name: APP_VERSION
+              value: "v1"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-web-app-recreate-svc
+  namespace: default
+  labels:
+    app: demo-web-app-recreate
+spec:
+  type: ClusterIP
+  # 在 Recreate 刪除舊 Pod 後至新 Pod Ready 前，Service 的 Endpoints 會是空的，
+  # 連線進入此 Service 會得到連線拒絕或 503 Service Unavailable。
+  selector:
+    app: demo-web-app-recreate
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http

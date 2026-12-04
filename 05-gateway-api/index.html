@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第 5 課：Kubernetes Gateway API 路由與金絲雀分流</title>
+  <meta name="description" content="互動視覺化學習 Kubernetes Gateway API（GatewayClass、Gateway、HTTPRoute、ReferenceGrant），包含 L7 請求發包測試器、金絲雀權重分流滑桿與 Ingress 對照表。" />
+  <link rel="stylesheet" href="../shared/theme.css" />
+  <style>
+    .gw-flow-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+
+    .gw-rule-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background-color: var(--surface);
+      transition: border-color 180ms ease, background-color 180ms ease;
+    }
+
+    .gw-rule-card.matched {
+      border-color: var(--success);
+      background-color: color-mix(in srgb, var(--success) 10%, var(--surface));
+    }
+
+    .gw-rule-card.rejected {
+      border-color: var(--error);
+      background-color: color-mix(in srgb, var(--error) 10%, var(--surface));
+    }
+  </style>
+</head>
+<body>
+  <div id="site-nav-mount"></div>
+
+  <div class="container">
+    <header class="site-header">
+      <div>
+        <h1>第 5 課：Gateway API 外部流量入口與 L7 路由</h1>
+        <p class="subtitle">
+          Kubernetes 官方新一代南北向流量標準，透過 <code class="inline-code">GatewayClass</code>、<code class="inline-code">Gateway</code> 與 <code class="inline-code">HTTPRoute</code> 依團隊角色解耦，原生支援 Path / Header 路由與金絲雀權重分流。
+        </p>
+      </div>
+      <span class="badge tint-primary">manifests/05-gateway-api.yaml</span>
+    </header>
+
+    <main style="display: flex; flex-direction: column; gap: 24px;">
+
+      <!-- Interactive Gateway API Simulator -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div role="tablist" aria-label="Gateway API 實驗切換" class="tablist">
+            <button id="gw-tab-arch" type="button" data-gwtab="arch" class="btn btn-tab active">1. 角色分工與架構圖</button>
+            <button id="gw-tab-l7" type="button" data-gwtab="l7" class="btn btn-tab">2. L7 請求發包測試器</button>
+            <button id="gw-tab-canary" type="button" data-gwtab="canary" class="btn btn-tab">3. 金絲雀權重分流 (Canary)</button>
+          </div>
+          <span class="muted-xs">對應 CRD：<code>gateway.networking.k8s.io/v1</code></span>
+        </div>
+
+        <!-- Tab 1: Role Separation & Architecture -->
+        <div id="panel-gw-arch" style="display: flex; flex-direction: column; gap: 16px;">
+          <div id="gw-arch-canvas" class="surface-inset stage-canvas" style="padding: 18px;">
+            <svg id="gw-arch-svg" class="traffic-overlay" aria-hidden="true"></svg>
+            <div class="stage-layer gw-flow-col">
+              <div class="grid-3" style="width: 100%;">
+                <div id="arch-gwclass" class="surface-card" style="padding: 12px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">GatewayClass</strong>
+                    <span class="badge tint-primary">基礎設施團隊</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 6px;"><code>prod-gateway-class</code></div>
+                  <p class="muted-xs" style="margin-top: 4px;">決定底層使用哪套控制器（Envoy / NGINX / Cilium）。</p>
+                </div>
+
+                <div id="arch-gateway" class="surface-card" style="padding: 12px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">Gateway</strong>
+                    <span class="badge tint-warning">叢集維運團隊</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 6px;"><code>shop-gateway</code> (:80 / :443 TLS)</div>
+                  <p class="muted-xs" style="margin-top: 4px;">管理實體負載平衡 IP、TLS 憑證與允許哪些 Namespace 掛載路由。</p>
+                </div>
+
+                <div id="arch-httproute" class="surface-card" style="padding: 12px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">HTTPRoute</strong>
+                    <span class="badge tint-success">應用開發團隊</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 6px;"><code>parentRefs: shop-gateway</code></div>
+                  <p class="muted-xs" style="margin-top: 4px;">專注定義 Host、Path、Header 匹配與 Canary 權重分流。</p>
+                </div>
+              </div>
+
+              <div class="grid-2" style="width: 100%; max-width: 780px;">
+                <div id="arch-svc-same" class="pod-card tint-v1" style="background-color: var(--surface);">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">Service (同 Namespace: <code>demo-shop</code>)</strong>
+                    <span class="badge tint-success">直接允許</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 4px;"><code>shop-web-clusterip</code> / <code>shop-api-v1</code> / <code>shop-api-v2</code> → Pods</div>
+                </div>
+
+                <div id="arch-svc-cross" class="pod-card tint-creating" style="background-color: var(--surface);">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">Service (跨 Namespace: <code>demo-payments</code>)</strong>
+                    <span class="badge tint-warning">需 ReferenceGrant</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 4px;">預設禁止跨空間導流，必須在目標 Namespace 建立 <code>ReferenceGrant</code> 明確授權。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: L7 Request Tester -->
+        <div id="panel-gw-l7" class="hidden" style="display: flex; flex-direction: column; gap: 16px;">
+          <div class="sliders-grid">
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <label for="l7-host" style="font-size: 12px; font-weight: 600;">1. 選擇 Hostname</label>
+              <select id="l7-host" class="btn" style="font-weight: 500;">
+                <option value="shop.example.com">shop.example.com</option>
+                <option value="admin.example.com">admin.example.com (未設定 Listener)</option>
+              </select>
+            </div>
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <label for="l7-path" style="font-size: 12px; font-weight: 600;">2. 選擇 URL Path</label>
+              <select id="l7-path" class="btn" style="font-weight: 500;">
+                <option value="/">/ （首頁）</option>
+                <option value="/api/orders">/api/orders （訂單 API）</option>
+                <option value="/api/payments">/api/payments （跨空間金流 API）</option>
+              </select>
+            </div>
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <label for="l7-header" style="font-size: 12px; font-weight: 600;">3. 附加 HTTP Header</label>
+              <select id="l7-header" class="btn" style="font-weight: 500;">
+                <option value="none">無額外 Header</option>
+                <option value="canary">X-Env: canary（強制導向新版）</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <button id="btn-send-l7" type="button" class="btn btn-primary">▶ 發送 L7 測試請求</button>
+            <span id="l7-result-badge" class="badge tint-primary">準備發送請求...</span>
+          </div>
+
+          <div id="l7-canvas" class="surface-inset stage-canvas" style="padding: 16px;">
+            <svg id="l7-svg" class="traffic-overlay" aria-hidden="true"></svg>
+            <div class="stage-layer gw-flow-col">
+              <div id="l7-gw-box" class="surface-card" style="padding: 10px 16px; text-align: center; max-width: 340px; width: 100%;">
+                <strong style="font-size: 13px;">Gateway: <code>shop-gateway</code></strong>
+                <div id="l7-req-preview" class="muted-xs" style="margin-top: 2px;">GET https://shop.example.com/</div>
+              </div>
+
+              <div class="grid-3" style="width: 100%;">
+                <div id="rule-canary" class="gw-rule-card">
+                  <strong style="font-size: 12px;">Rule 1：Header Canary</strong>
+                  <div class="muted-xs" style="margin-top: 4px;"><code>Path: /api</code> + <code>X-Env: canary</code></div>
+                  <div class="muted-xs">→ <code>shop-api-v2</code> (Pod v2)</div>
+                </div>
+                <div id="rule-api" class="gw-rule-card">
+                  <strong style="font-size: 12px;">Rule 2：API 前綴</strong>
+                  <div class="muted-xs" style="margin-top: 4px;"><code>PathPrefix: /api</code></div>
+                  <div class="muted-xs">→ <code>shop-api-v1</code> 或 <code>payments-svc</code></div>
+                </div>
+                <div id="rule-web" class="gw-rule-card">
+                  <strong style="font-size: 12px;">Rule 3：預設前端</strong>
+                  <div class="muted-xs" style="margin-top: 4px;"><code>PathPrefix: /</code></div>
+                  <div class="muted-xs">→ <code>shop-web-clusterip</code></div>
+                </div>
+              </div>
+
+              <div class="grid-3" style="width: 100%;">
+                <div id="svc-dest-web" class="pod-card tint-v1" style="background-color: var(--surface);">
+                  <code style="font-weight: 700; font-size: 12px;">shop-web-clusterip</code>
+                  <div class="muted-xs">前端網頁 Pods</div>
+                </div>
+                <div id="svc-dest-v1" class="pod-card tint-v1" style="background-color: var(--surface);">
+                  <code style="font-weight: 700; font-size: 12px;">shop-api-v1</code>
+                  <div class="muted-xs">穩定版 API Pods</div>
+                </div>
+                <div id="svc-dest-v2" class="pod-card tint-v2" style="background-color: var(--surface);">
+                  <code style="font-weight: 700; font-size: 12px;">shop-api-v2</code>
+                  <div class="muted-xs">新版 Canary / 跨空間 Pods</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Canary Traffic Splitting -->
+        <div id="panel-gw-canary" class="hidden" style="display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <span class="muted-xs" style="font-weight: 600;">快速切流比例：</span>
+            <button type="button" data-cweight="0" class="btn canary-preset">100% v1 / 0% v2</button>
+            <button type="button" data-cweight="10" class="btn canary-preset">90% v1 / 10% v2 (初步灰度)</button>
+            <button type="button" data-cweight="50" class="btn canary-preset">50% v1 / 50% v2</button>
+            <button type="button" data-cweight="100" class="btn canary-preset">0% v1 / 100% v2 (全量上線)</button>
+          </div>
+
+          <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+            <div style="display: flex; justify-content: space-between; font-size: 12px;">
+              <label for="slider-canary" style="font-weight: 600;">v2 流量權重比例 (weight)</label>
+              <code id="canary-ratio-text" style="font-weight: 700; color: var(--primary);">v1: 80% | v2: 20%</code>
+            </div>
+            <input id="slider-canary" type="range" min="0" max="100" step="10" value="20" />
+          </div>
+
+          <div id="canary-canvas" class="surface-inset stage-canvas" style="padding: 16px;">
+            <svg id="canary-svg" class="traffic-overlay" aria-hidden="true"></svg>
+            <div class="stage-layer gw-flow-col">
+              <div id="canary-gw-box" class="surface-card" style="padding: 10px 16px; text-align: center; max-width: 340px; width: 100%;">
+                <strong style="font-size: 13px;">HTTPRoute (<code>backendRefs</code> 加權分流)</strong>
+                <div class="muted-xs" style="margin-top: 2px;">即時依權重分配請求至不同版本 Service</div>
+              </div>
+
+              <div class="grid-2" style="width: 100%; max-width: 760px;">
+                <div id="canary-svc-v1" class="pod-card tint-v1" style="background-color: var(--surface);">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;"><code>shop-api-v1</code></strong>
+                    <span id="canary-v1-pill" class="badge tint-primary">80%</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 6px;">累積命中模擬請求：<strong id="hits-v1" class="tabular-nums" style="color: var(--text);">0</strong> 次</div>
+                </div>
+                <div id="canary-svc-v2" class="pod-card tint-v2" style="background-color: var(--surface);">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;"><code>shop-api-v2</code></strong>
+                    <span id="canary-v2-pill" class="badge tint-success">20%</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 6px;">累積命中模擬請求：<strong id="hits-v2" class="tabular-nums" style="color: var(--text);">0</strong> 次</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="surface-inset yaml-box">
+            <pre id="canary-yaml-live"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Gateway API vs Ingress Table -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <h2>Gateway API 與傳統 Ingress 的差異比較</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>比較項目</th>
+                <th style="color: var(--primary);">Gateway API (推薦標準)</th>
+                <th>傳統 Ingress</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>權責切分</td>
+                <td>拆為 GatewayClass / Gateway / HTTPRoute，平台與應用團隊權限互不覆蓋</td>
+                <td>全部擠在單一 Ingress 資源，易造成維運與開發權限衝突</td>
+              </tr>
+              <tr>
+                <td>進階功能標準化</td>
+                <td>原生支援 Header 匹配、Canary 權重、Traffic Mirroring、URL Rewrite</td>
+                <td>必須依賴各家廠商非標準 Annotations（難以跨控制器移植）</td>
+              </tr>
+              <tr>
+                <td>支援協定</td>
+                <td>HTTP / HTTPS / gRPC / TCP / UDP / TLS Passthrough</td>
+                <td>僅限 HTTP / HTTPS</td>
+              </tr>
+              <tr>
+                <td>跨 Namespace 安全性</td>
+                <td>內建 <code>ReferenceGrant</code> 顯式授權跨命名空間轉發</td>
+                <td>缺乏標準的跨命名空間安全模型</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Full YAML Viewer -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <h2>完整 Gateway API YAML 範例</h2>
+            <p class="muted-xs">對應檔案：<code>manifests/05-gateway-api.yaml</code></p>
+          </div>
+          <button id="btn-copy-yaml5" type="button" class="btn">複製 YAML</button>
+        </div>
+        <div class="surface-inset yaml-box">
+          <pre id="yaml-lesson5"></pre>
+        </div>
+      </section>
+
+    </main>
+
+    <div id="lesson-pager-mount"></div>
+
+    <footer class="site-footer">
+      <span>Kubernetes 從無到有佈署互動圖解 • 第 5 課：Gateway API</span>
+      <span>檔案：manifests/05-gateway-api.yaml</span>
+    </footer>
+  </div>
+
+  <script src="../shared/nav.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: '05', basePath: '..' });
+      }
+
+      var currentTab = 'arch';
+      var v2Weight = 20;
+      var hitsV1 = 0;
+      var hitsV2 = 0;
+      var canaryTimer = null;
+      var rafId = null;
+      var activeFlows = [];
+
+      function stopFlows() {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+        activeFlows = [];
+      }
+
+      function startRafLoop() {
+        if (activeFlows.length === 0) return;
+        function tick(ts) {
+          for (var i = 0; i < activeFlows.length; i++) {
+            var fl = activeFlows[i];
+            var len = fl.path.getTotalLength();
+            if (len <= 0) continue;
+            var pt = fl.path.getPointAtLength((((ts * fl.speed) + fl.offset) % 1) * len);
+            fl.dot.setAttribute('cx', pt.x.toFixed(1));
+            fl.dot.setAttribute('cy', pt.y.toFixed(1));
+          }
+          rafId = requestAnimationFrame(tick);
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function drawArchTab() {
+        stopFlows();
+        var canvas = document.getElementById('gw-arch-canvas');
+        var svg = document.getElementById('gw-arch-svg');
+        svg.innerHTML = '';
+        var cR = canvas.getBoundingClientRect();
+        var ns = 'http://www.w3.org/2000/svg';
+
+        var pairs = [
+          ['arch-gwclass', 'arch-gateway', 'var(--primary)', 0],
+          ['arch-gateway', 'arch-httproute', 'var(--warning)', 0.2],
+          ['arch-httproute', 'arch-svc-same', 'var(--v2)', 0.45],
+          ['arch-httproute', 'arch-svc-cross', 'var(--warning)', 0.65]
+        ];
+        pairs.forEach(function (pr) {
+          var r1 = document.getElementById(pr[0]).getBoundingClientRect();
+          var r2 = document.getElementById(pr[1]).getBoundingClientRect();
+          var x1 = r1.left - cR.left + r1.width / 2;
+          var y1 = r1.top - cR.top + r1.height / 2;
+          var x2 = r2.left - cR.left + r2.width / 2;
+          var y2 = r2.top - cR.top + r2.height / 2;
+          var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' L ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+          var p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          p.setAttribute('fill', 'none');
+          p.setAttribute('stroke', pr[2]);
+          p.setAttribute('stroke-width', '2');
+          p.setAttribute('stroke-opacity', '0.5');
+          svg.appendChild(p);
+          var dot = document.createElementNS(ns, 'circle');
+          dot.setAttribute('r', '4');
+          dot.setAttribute('fill', pr[2]);
+          svg.appendChild(dot);
+          activeFlows.push({ path: p, dot: dot, speed: 0.00075, offset: pr[3] });
+        });
+        startRafLoop();
+      }
+
+      function sendL7Request() {
+        var host = document.getElementById('l7-host').value;
+        var path = document.getElementById('l7-path').value;
+        var header = document.getElementById('l7-header').value;
+        document.getElementById('l7-req-preview').textContent = 'GET https://' + host + path + (header === 'canary' ? ' [X-Env: canary]' : '');
+
+        ['rule-canary', 'rule-api', 'rule-web'].forEach(function (id) {
+          document.getElementById(id).classList.remove('matched', 'rejected');
+        });
+
+        var badge = document.getElementById('l7-result-badge');
+        stopFlows();
+        var canvas = document.getElementById('l7-canvas');
+        var svg = document.getElementById('l7-svg');
+        svg.innerHTML = '';
+
+        if (host !== 'shop.example.com') {
+          badge.className = 'badge tint-error';
+          badge.textContent = 'HTTP 404 Not Found（Hostname 未匹配任何 HTTPRoute）';
+          ['rule-canary', 'rule-api', 'rule-web'].forEach(function (id) {
+            document.getElementById(id).classList.add('rejected');
+          });
+          return;
+        }
+
+        var ruleId = 'rule-web';
+        var destId = 'svc-dest-web';
+        var color = 'var(--v1)';
+        var msg = 'HTTP 200 OK → 命中 Rule 3，導向 shop-web-clusterip';
+
+        if (path.indexOf('/api') === 0) {
+          if (header === 'canary') {
+            ruleId = 'rule-canary';
+            destId = 'svc-dest-v2';
+            color = 'var(--v2)';
+            msg = 'HTTP 200 OK → 命中 Rule 1 (X-Env: canary)，導向新版 shop-api-v2！';
+          } else {
+            ruleId = 'rule-api';
+            destId = path === '/api/payments' ? 'svc-dest-v2' : 'svc-dest-v1';
+            color = path === '/api/payments' ? 'var(--v2)' : 'var(--v1)';
+            msg = path === '/api/payments'
+              ? 'HTTP 200 OK → 命中 Rule 2，經 ReferenceGrant 跨命名空間導向金流服務'
+              : 'HTTP 200 OK → 命中 Rule 2，導向穩定版 shop-api-v1';
+          }
+        }
+
+        document.getElementById(ruleId).classList.add('matched');
+        badge.className = 'badge tint-success';
+        badge.textContent = msg;
+
+        var cR = canvas.getBoundingClientRect();
+        var ns = 'http://www.w3.org/2000/svg';
+        var rGw = document.getElementById('l7-gw-box').getBoundingClientRect();
+        var rRule = document.getElementById(ruleId).getBoundingClientRect();
+        var rDest = document.getElementById(destId).getBoundingClientRect();
+
+        [
+          [rGw.left - cR.left + rGw.width / 2, rGw.bottom - cR.top, rRule.left - cR.left + rRule.width / 2, rRule.top - cR.top, 0],
+          [rRule.left - cR.left + rRule.width / 2, rRule.bottom - cR.top, rDest.left - cR.left + rDest.width / 2, rDest.top - cR.top, 0.5]
+        ].forEach(function (seg) {
+          var d = 'M ' + seg[0].toFixed(1) + ' ' + seg[1].toFixed(1) + ' L ' + seg[2].toFixed(1) + ' ' + seg[3].toFixed(1);
+          var p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          p.setAttribute('fill', 'none');
+          p.setAttribute('stroke', color);
+          p.setAttribute('stroke-width', '2.5');
+          svg.appendChild(p);
+          var dot = document.createElementNS(ns, 'circle');
+          dot.setAttribute('r', '5');
+          dot.setAttribute('fill', color);
+          svg.appendChild(dot);
+          activeFlows.push({ path: p, dot: dot, speed: 0.0011, offset: seg[4] });
+        });
+        startRafLoop();
+      }
+
+      function renderCanaryTab() {
+        var v1Weight = 100 - v2Weight;
+        document.getElementById('slider-canary').value = String(v2Weight);
+        document.getElementById('canary-ratio-text').textContent = 'v1: ' + v1Weight + '% | v2: ' + v2Weight + '%';
+        document.getElementById('canary-v1-pill').textContent = v1Weight + '%';
+        document.getElementById('canary-v2-pill').textContent = v2Weight + '%';
+
+        var liveYaml =
+          'apiVersion: gateway.networking.k8s.io/v1\n' +
+          'kind: HTTPRoute\n' +
+          'metadata:\n' +
+          '  name: shop-http-route\n' +
+          '  namespace: demo-shop\n' +
+          'spec:\n' +
+          '  parentRefs:\n' +
+          '    - name: shop-gateway\n' +
+          '  rules:\n' +
+          '    - matches:\n' +
+          '        - path: { type: PathPrefix, value: /api }\n' +
+          '      backendRefs:\n' +
+          '        - name: shop-api-v1\n' +
+          '          port: 80\n' +
+          '          weight: ' + v1Weight + '\n' +
+          '        - name: shop-api-v2\n' +
+          '          port: 80\n' +
+          '          weight: ' + v2Weight;
+
+        var html = liveYaml.split('\n').map(function (ln) {
+          var esc = window.K8sSite ? window.K8sSite.escapeHtml(ln) : ln;
+          if (ln.indexOf('weight:') !== -1) return '<span class="yaml-highlight">' + esc + '</span>';
+          return esc;
+        }).join('\n');
+        document.getElementById('canary-yaml-live').innerHTML = html;
+
+        stopFlows();
+        var canvas = document.getElementById('canary-canvas');
+        var svg = document.getElementById('canary-svg');
+        svg.innerHTML = '';
+        var cR = canvas.getBoundingClientRect();
+        var rGw = document.getElementById('canary-gw-box').getBoundingClientRect();
+        var rV1 = document.getElementById('canary-svc-v1').getBoundingClientRect();
+        var rV2 = document.getElementById('canary-svc-v2').getBoundingClientRect();
+        var ns = 'http://www.w3.org/2000/svg';
+
+        function addBranch(targetRect, weight, color) {
+          if (weight <= 0) return;
+          var x1 = rGw.left - cR.left + rGw.width / 2;
+          var y1 = rGw.bottom - cR.top;
+          var x2 = targetRect.left - cR.left + targetRect.width / 2;
+          var y2 = targetRect.top - cR.top;
+          var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' L ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+          var p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          p.setAttribute('fill', 'none');
+          p.setAttribute('stroke', color);
+          p.setAttribute('stroke-width', String(Math.max(1.5, Math.round(weight / 20))));
+          p.setAttribute('stroke-opacity', '0.55');
+          svg.appendChild(p);
+
+          var dotCount = Math.max(1, Math.round(weight / 25));
+          for (var i = 0; i < dotCount; i++) {
+            var dot = document.createElementNS(ns, 'circle');
+            dot.setAttribute('r', '4.5');
+            dot.setAttribute('fill', color);
+            svg.appendChild(dot);
+            activeFlows.push({ path: p, dot: dot, speed: 0.0009, offset: i / dotCount });
+          }
+        }
+
+        addBranch(rV1, v1Weight, 'var(--v1)');
+        addBranch(rV2, v2Weight, 'var(--v2)');
+        startRafLoop();
+
+        if (canaryTimer === null) {
+          canaryTimer = setInterval(function () {
+            if (currentTab !== 'canary') return;
+            var r = Math.random() * 100;
+            if (r < v2Weight) hitsV2++;
+            else hitsV1++;
+            document.getElementById('hits-v1').textContent = String(hitsV1);
+            document.getElementById('hits-v2').textContent = String(hitsV2);
+          }, 350);
+        }
+      }
+
+      function switchTab(tabName) {
+        currentTab = tabName;
+        document.querySelectorAll('[data-gwtab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-gwtab') === tabName);
+        });
+        document.getElementById('panel-gw-arch').classList.toggle('hidden', tabName !== 'arch');
+        document.getElementById('panel-gw-l7').classList.toggle('hidden', tabName !== 'l7');
+        document.getElementById('panel-gw-canary').classList.toggle('hidden', tabName !== 'canary');
+
+        requestAnimationFrame(function () {
+          if (tabName === 'arch') drawArchTab();
+          else if (tabName === 'l7') sendL7Request();
+          else renderCanaryTab();
+        });
+      }
+
+      document.querySelectorAll('[data-gwtab]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          switchTab(btn.getAttribute('data-gwtab'));
+        });
+      });
+
+      document.getElementById('btn-send-l7').addEventListener('click', sendL7Request);
+      document.getElementById('slider-canary').addEventListener('input', function (e) {
+        v2Weight = parseInt(e.target.value, 10);
+        hitsV1 = 0; hitsV2 = 0;
+        renderCanaryTab();
+      });
+      document.querySelectorAll('.canary-preset').forEach(function (b) {
+        b.addEventListener('click', function () {
+          v2Weight = parseInt(b.getAttribute('data-cweight'), 10);
+          hitsV1 = 0; hitsV2 = 0;
+          renderCanaryTab();
+        });
+      });
+
+      var YAML_5 =
+        'apiVersion: gateway.networking.k8s.io/v1\n' +
+        'kind: GatewayClass\n' +
+        'metadata:\n' +
+        '  name: prod-gateway-class\n' +
+        'spec:\n' +
+        '  controllerName: example.net/gateway-controller\n' +
+        '---\n' +
+        'apiVersion: gateway.networking.k8s.io/v1\n' +
+        'kind: Gateway\n' +
+        'metadata:\n' +
+        '  name: shop-gateway\n' +
+        '  namespace: demo-shop\n' +
+        'spec:\n' +
+        '  gatewayClassName: prod-gateway-class\n' +
+        '  listeners:\n' +
+        '    - name: https\n' +
+        '      protocol: HTTPS\n' +
+        '      port: 443\n' +
+        '      tls:\n' +
+        '        mode: Terminate\n' +
+        '        certificateRefs:\n' +
+        '          - kind: Secret\n' +
+        '            name: shop-tls-cert\n' +
+        '---\n' +
+        'apiVersion: gateway.networking.k8s.io/v1\n' +
+        'kind: HTTPRoute\n' +
+        'metadata:\n' +
+        '  name: shop-http-route\n' +
+        '  namespace: demo-shop\n' +
+        'spec:\n' +
+        '  parentRefs:\n' +
+        '    - name: shop-gateway\n' +
+        '  hostnames: ["shop.example.com"]\n' +
+        '  rules:\n' +
+        '    - matches:\n' +
+        '        - path: { type: PathPrefix, value: /api }\n' +
+        '          headers: [{ name: X-Env, value: canary }]\n' +
+        '      backendRefs:\n' +
+        '        - { name: shop-api-v2, port: 80, weight: 100 }\n' +
+        '    - matches:\n' +
+        '        - path: { type: PathPrefix, value: /api }\n' +
+        '      backendRefs:\n' +
+        '        - { name: shop-api-v1, port: 80, weight: 80 }\n' +
+        '        - { name: shop-api-v2, port: 80, weight: 20 }';
+
+      document.getElementById('yaml-lesson5').textContent = YAML_5;
+      if (window.K8sSite) {
+        window.K8sSite.bindCopyButton(document.getElementById('btn-copy-yaml5'), function () { return YAML_5; });
+      }
+
+      window.addEventListener('resize', function () { switchTab(currentTab); });
+      window.addEventListener('k8s-themechange', function () { switchTab(currentTab); });
+
+      switchTab('arch');
+    })();
+  </script>
+</body>
+</html>

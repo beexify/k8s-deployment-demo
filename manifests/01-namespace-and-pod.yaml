@@ -1,0 +1,47 @@
+# ==============================================================================
+# 第 1 課範例：Namespace 與獨立 Pod（從無到有的起點）
+# ==============================================================================
+# 說明：
+#   1. 先建立隔離資源用的 Namespace (demo-shop)。
+#   2. 建立一個直接宣告的「裸 Pod」（Standalone Pod）。
+#   提醒：實務上裸 Pod 若被刪除或所在 Node 當機，不會自動重建；
+#        正式環境請改用 Deployment 管理 Pod（見第 3 課）。
+#
+# 常用指令：
+#   kubectl apply -f 01-namespace-and-pod.yaml
+#   kubectl get pods -n demo-shop -o wide
+#   kubectl describe pod demo-standalone-pod -n demo-shop
+# ==============================================================================
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-shop
+  labels:
+    app.kubernetes.io/part-of: k8s-visual-guide
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: demo-standalone-pod
+  namespace: demo-shop
+  labels:
+    app: demo-shop-web
+    tier: frontend
+spec:
+  # restartPolicy: Always 會讓 kubelet 在「容器崩潰」時原地重啟容器，
+  # 但若整個 Pod 物件被刪除或 Node 故障，沒有 Controller 就不會在其他節點補建。
+  restartPolicy: Always
+  containers:
+    - name: web
+      image: nginx:1.25-alpine
+      ports:
+        - name: http
+          containerPort: 80
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "250m"
+          memory: "256Mi"

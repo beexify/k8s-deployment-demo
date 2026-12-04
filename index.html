@@ -3,2306 +3,605 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kubernetes Deployment 更新機制互動圖解：RollingUpdate vs Recreate</title>
-  <meta name="description" content="透過即時動畫模擬 Kubernetes Deployment 的 RollingUpdate（滾動更新）與 Recreate（重建更新）更新機制，比較 Pod 生命週期、Service 流量切換與可用性差異，並附帶可套用之 YAML 範例。" />
+  <title>Kubernetes 從無到有佈署互動圖解：全景學習地圖</title>
+  <meta name="description" content="從零開始學習 Kubernetes 佈署流程的多頁互動視覺化指南，涵蓋叢集架構、ConfigMap/Secret、三大 Probe、Deployment 雙視角、Service、Gateway API、HPA 自動擴縮與故障自癒。" />
+  <link rel="stylesheet" href="./shared/theme.css" />
   <style>
-    :root,
-    [data-theme="light"] {
-      --bg: #f8fafc;
-      --surface: #ffffff;
-      --inset: #f1f5f9;
-      --border: #e2e8f0;
-      --text: #0f172a;
-      --muted: #475569;
-      --code-text: #1e293b;
-      --primary: #2563eb;
-      --primary-fg: #ffffff;
-      --secondary: #e2e8f0;
-      --secondary-fg: #1e293b;
-      --v1: #2563eb;
-      --v2: #059669;
-      --success: #059669;
-      --warning: #d97706;
-      --error: #dc2626;
-      --shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    .arch-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
     }
 
-    [data-theme="dark"] {
-      --bg: #0b1120;
-      --surface: #111827;
-      --inset: #1e293b;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --code-text: #e2e8f0;
-      --primary: #3b82f6;
-      --primary-fg: #ffffff;
-      --secondary: #1e293b;
-      --secondary-fg: #e2e8f0;
-      --v1: #3b82f6;
-      --v2: #10b981;
-      --success: #10b981;
-      --warning: #f59e0b;
-      --error: #ef4444;
-      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-    }
-
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-
-    body {
-      margin: 0;
-      padding: 0;
-      background-color: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", Roboto, sans-serif;
-      font-size: 14px;
-      line-height: 1.6;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    code, pre {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-    }
-
-    .container {
-      max-width: 1152px;
-      margin: 0 auto;
-      padding: 24px 16px 48px;
-      display: flex;
-      flex-direction: column;
-      gap: 24px;
-    }
-
-    @media (min-width: 640px) {
-      .container {
-        padding: 32px 24px 56px;
+    @media (min-width: 900px) {
+      .arch-layout {
+        grid-template-columns: 220px 1fr 220px;
+        align-items: start;
       }
     }
 
-    .surface-card {
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: var(--shadow);
+    .arch-side-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
 
-    .surface-inset {
-      background-color: var(--inset);
-      border: 1px solid var(--border);
+    .arch-main-flow {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      align-items: center;
+    }
+
+    .arch-node {
+      width: 100%;
+      padding: 12px;
       border-radius: 10px;
-    }
-
-    .site-header {
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    @media (min-width: 768px) {
-      .site-header {
-        flex-direction: row;
-        align-items: flex-end;
-        justify-content: space-between;
-      }
-    }
-
-    h1 {
-      margin: 0 0 6px;
-      font-size: 24px;
-      line-height: 1.25;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--text);
-    }
-
-    @media (min-width: 640px) {
-      h1 {
-        font-size: 30px;
-      }
-    }
-
-    h2 {
-      margin: 0;
-      font-size: 19px;
-      font-weight: 700;
-      color: var(--text);
-    }
-
-    h3 {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 700;
-      color: var(--text);
-    }
-
-    p {
-      margin: 0;
-    }
-
-    .subtitle {
-      font-size: 14px;
-      color: var(--muted);
-      max-width: 740px;
-    }
-
-    .inline-code {
-      padding: 2px 6px;
-      border-radius: 4px;
-      background-color: var(--secondary);
-      color: var(--code-text);
-      font-size: 12px;
-    }
-
-    .header-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-
-    .legend-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
       background-color: var(--surface);
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 999px;
-      display: inline-block;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      border-radius: 8px;
-      font-size: 12px;
-      font-weight: 600;
+      border: 1.5px solid var(--border);
       cursor: pointer;
-      border: 1px solid var(--border);
-      background-color: var(--inset);
-      color: var(--text);
-      padding: 7px 12px;
-      transition: opacity 150ms ease, background-color 150ms ease;
+      transition: border-color 200ms ease, box-shadow 200ms ease, transform 200ms ease, opacity 200ms ease;
     }
 
-    .btn:hover:not(:disabled) {
-      opacity: 0.9;
+    .arch-node:hover {
+      transform: translateY(-1px);
     }
 
-    .btn:disabled {
-      cursor: not-allowed;
-      opacity: 0.5;
+    .arch-node.active {
+      border-color: var(--primary);
+      background-color: color-mix(in srgb, var(--primary) 10%, var(--surface));
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
     }
 
-    .btn-primary {
-      background-color: var(--primary);
-      color: var(--primary-fg);
-      border-color: transparent;
+    .arch-node.dimmed {
+      opacity: 0.62;
     }
 
-    .btn-tab {
-      font-size: 13px;
-      padding: 8px 14px;
-      background-color: var(--secondary);
-      color: var(--secondary-fg);
-      border-color: transparent;
-    }
-
-    .btn-tab.active {
-      background-color: var(--primary);
-      color: var(--primary-fg);
-    }
-
-    .sim-section {
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    @media (min-width: 640px) {
-      .sim-section {
-        padding: 20px;
-      }
-    }
-
-    .toolbar {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding-bottom: 16px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    @media (min-width: 1024px) {
-      .toolbar {
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-      }
-    }
-
-    .tablist {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      overflow-x: auto;
-      white-space: nowrap;
-      padding-bottom: 2px;
-    }
-
-    .playback-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .speed-group {
-      display: inline-flex;
-      align-items: center;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background-color: var(--inset);
-      padding: 2px;
-    }
-
-    .speed-btn {
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      font-size: 12px;
-      padding: 4px 8px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-
-    .speed-btn.active {
-      background-color: var(--primary);
-      color: var(--primary-fg);
-      font-weight: 600;
-    }
-
-    .presets-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-    }
-
-    .sliders-grid {
+    .arch-row-pair {
+      width: 100%;
       display: grid;
       grid-template-columns: 1fr;
       gap: 12px;
     }
 
     @media (min-width: 640px) {
-      .sliders-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-      }
-    }
-
-    .slider-card {
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .slider-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 12px;
-    }
-
-    .slider-val {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      color: var(--primary);
-    }
-
-    input[type="range"] {
-      width: 100%;
-      accent-color: var(--primary);
-      cursor: pointer;
-    }
-
-    .muted-xs {
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .tint-primary {
-      background-color: color-mix(in srgb, var(--primary) 12%, transparent);
-      border: 1px solid color-mix(in srgb, var(--primary) 38%, transparent);
-      color: var(--primary);
-    }
-
-    .tint-v1 {
-      background-color: color-mix(in srgb, var(--v1) 12%, transparent);
-      border-color: color-mix(in srgb, var(--v1) 42%, transparent);
-    }
-
-    .tint-v2 {
-      background-color: color-mix(in srgb, var(--v2) 12%, transparent);
-      border-color: color-mix(in srgb, var(--v2) 42%, transparent);
-    }
-
-    .tint-creating {
-      background-color: color-mix(in srgb, var(--warning) 10%, transparent);
-      border-color: color-mix(in srgb, var(--warning) 55%, transparent);
-    }
-
-    .tint-terminating {
-      background-color: color-mix(in srgb, var(--error) 10%, transparent);
-      border-color: color-mix(in srgb, var(--error) 45%, transparent);
-    }
-
-    .tint-success {
-      background-color: color-mix(in srgb, var(--success) 14%, transparent);
-      border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);
-      color: var(--success);
-    }
-
-    .tint-warning {
-      background-color: color-mix(in srgb, var(--warning) 14%, transparent);
-      border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
-      color: var(--warning);
-    }
-
-    .tint-error {
-      background-color: color-mix(in srgb, var(--error) 14%, transparent);
-      border: 1px solid color-mix(in srgb, var(--error) 40%, transparent);
-      color: var(--error);
-    }
-
-    .hidden {
-      display: none !important;
-    }
-
-    .notice-box {
-      padding: 8px 12px;
-      border-radius: 8px;
-      font-size: 12px;
-      font-weight: 500;
-    }
-
-    .compare-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 16px;
-    }
-
-    @media (min-width: 1024px) {
-      .compare-grid {
+      .arch-row-pair {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
 
-    .panel-box {
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .panel-header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 3px 10px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
-    }
-
-    .stage-canvas {
-      position: relative;
-      min-height: 290px;
-      padding: 8px 0;
-      display: flex;
-      flex-direction: column;
-      gap: 32px;
-    }
-
-    .traffic-overlay {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      overflow: visible;
-      z-index: 5;
-    }
-
-    .stage-layer {
-      position: relative;
-      z-index: 10;
-    }
-
-    .service-layer {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-    }
-
-    .service-box {
-      padding: 10px 16px;
-      text-align: center;
-      width: 100%;
-      max-width: 310px;
-    }
-
-    .rs-grid {
+    .curriculum-grid {
       display: grid;
       grid-template-columns: 1fr;
-      gap: 12px;
-    }
-
-    @media (min-width: 640px) {
-      .rs-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 16px;
-      }
-    }
-
-    .rs-lane {
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .rs-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 6px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .pods-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .view-switcher-bar {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background-color: var(--inset);
-      border: 1px solid var(--border);
-    }
-
-    @media (min-width: 768px) {
-      .view-switcher-bar {
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-      }
-    }
-
-    .view-switcher-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .view-btn {
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 5px 12px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: background-color 150ms ease, color 150ms ease;
-    }
-
-    .view-btn.active {
-      background-color: var(--primary);
-      color: var(--primary-fg);
-    }
-
-    .node-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 12px;
-    }
-
-    @media (min-width: 768px) {
-      .node-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-      }
-    }
-
-    .node-grid-compare {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 10px;
-    }
-
-    .node-pods-compare {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 8px;
-    }
-
-    @media (min-width: 640px) {
-      .node-pods-compare {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-
-    .res-bar-track {
-      height: 6px;
-      border-radius: 999px;
-      background-color: var(--inset);
-      border: 1px solid var(--border);
-      overflow: hidden;
-    }
-
-    .res-bar-fill {
-      height: 100%;
-      border-radius: 999px;
-      transition: width 240ms ease, background-color 240ms ease;
-    }
-
-    .pod-card {
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      padding: 8px 10px;
-      transition: transform 240ms ease, opacity 240ms ease, border-color 240ms ease;
-    }
-
-    .pod-creating {
-      border-style: dashed;
-      border-width: 1.5px;
-    }
-
-    .pod-terminating {
-      opacity: 0.72;
-      border-style: dotted;
-      border-width: 1.5px;
-    }
-
-    .probe-bar-track {
-      height: 5px;
-      border-radius: 999px;
-      background-color: color-mix(in srgb, var(--warning) 22%, transparent);
-      overflow: hidden;
-      margin-top: 6px;
-    }
-
-    .probe-bar-fill {
-      height: 100%;
-      width: 65%;
-      border-radius: 999px;
-      background-color: var(--warning);
-      animation: probeScan 1.1s ease-in-out infinite;
-    }
-
-    @keyframes probeScan {
-      0% { transform: translateX(-80%); }
-      50% { transform: translateX(40%); }
-      100% { transform: translateX(150%); }
-    }
-
-    @keyframes readyPulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.55; transform: scale(1.22); }
-    }
-
-    .status-dot-live {
-      animation: readyPulse 1.8s ease-in-out infinite;
-    }
-
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 8px;
-    }
-
-    @media (min-width: 640px) {
-      .metrics-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-      }
-    }
-
-    .metric-pill {
-      padding: 8px 12px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
-    }
-
-    .narration-box {
-      padding: 12px;
-      border-left: 4px solid var(--primary);
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .timeline-card {
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .timeline-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .step-buttons {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .step-jump-btn {
-      padding: 4px 8px;
-      border-radius: 6px;
-      font-size: 12px;
-      border: 1px solid var(--border);
-      background-color: var(--inset);
-      color: var(--muted);
-      cursor: pointer;
-    }
-
-    .step-jump-btn.active {
-      background-color: var(--primary);
-      color: var(--primary-fg);
-      border-color: transparent;
-      font-weight: 700;
-    }
-
-    .chart-scroll {
-      width: 100%;
-      overflow-x: auto;
-    }
-
-    .mech-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 16px;
-      margin-top: 12px;
-    }
-
-    @media (min-width: 768px) {
-      .mech-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-
-    .mech-card {
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
       gap: 14px;
     }
 
-    .mech-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .table-wrap {
-      overflow-x: auto;
-      margin-top: 12px;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      text-align: left;
-      font-size: 13px;
-    }
-
-    th, td {
-      padding: 11px 14px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    th {
-      color: var(--muted);
-      font-weight: 600;
-      white-space: nowrap;
-    }
-
-    td:first-child {
-      font-weight: 600;
-      white-space: nowrap;
-    }
-
-    .yaml-header {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-    }
-
     @media (min-width: 640px) {
-      .yaml-header {
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-      }
-    }
-
-    .yaml-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .yaml-box {
-      padding: 16px;
-      overflow-x: auto;
-    }
-
-    pre {
-      margin: 0;
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--code-text);
-    }
-
-    .yaml-highlight {
-      background-color: color-mix(in srgb, var(--primary) 16%, transparent);
-      border-left: 3px solid var(--primary);
-      padding-left: 8px;
-      margin-left: -11px;
-      display: inline-block;
-      width: calc(100% + 11px);
-    }
-
-    .cheatsheet-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 8px;
-      margin-top: 8px;
-    }
-
-    @media (min-width: 768px) {
-      .cheatsheet-grid {
+      .curriculum-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
 
-    .site-footer {
-      border-top: 1px solid var(--border);
-      padding-top: 16px;
-      font-size: 12px;
-      color: var(--muted);
+    @media (min-width: 1024px) {
+      .curriculum-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .lesson-card {
+      padding: 16px;
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
       justify-content: space-between;
-      gap: 8px;
+      gap: 12px;
+      transition: transform 150ms ease, border-color 150ms ease;
+    }
+
+    .lesson-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--primary);
     }
   </style>
 </head>
 <body>
-  <div class="container">
+  <div id="site-nav-mount"></div>
 
-    <!-- Header -->
+  <div class="container">
     <header class="site-header">
       <div>
-        <h1>Kubernetes Deployment 更新機制互動圖解</h1>
+        <h1>Kubernetes 從無到有佈署互動圖解</h1>
         <p class="subtitle">
-          透過即時動畫模擬 <code class="inline-code">RollingUpdate</code>（滾動更新）與 <code class="inline-code">Recreate</code>（重建更新）的 Pod 生命週期、Service 流量導向與可用性變化，並同步產生可直接套用的 Deployment YAML 範例。
+          先用下方<strong>全景互動架構圖</strong>理解外部流量與控制平面如何貫穿整個叢集，再依序進入 7 堂實作動畫課程（含 <code class="inline-code">Gateway API</code>、<code class="inline-code">HPA 自動擴縮</code> 與 <code class="inline-code">故障自動重啟</code>）。
         </p>
       </div>
-      <div class="header-actions">
-        <span class="legend-pill">
-          <span class="dot" style="background-color: var(--v1);"></span>
-          v1 (nginx:1.25)
-        </span>
-        <span class="legend-pill">
-          <span class="dot" style="background-color: var(--v2);"></span>
-          v2 (nginx:1.27)
-        </span>
-        <button id="btn-theme-toggle" type="button" class="btn">切換深色模式</button>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0;">
+        <a class="btn btn-primary" href="./01-cluster-and-pod/index.html">從第 1 課開始 →</a>
+        <a class="btn" href="./07-end-to-end-deploy/index.html">跳至完整佈署沙盒</a>
       </div>
     </header>
 
     <main style="display: flex; flex-direction: column; gap: 24px;">
 
-      <!-- Interactive Simulator Section -->
-      <section id="simulator-section" class="surface-card sim-section">
-        <div class="toolbar">
-          <div role="tablist" aria-label="更新策略選擇" class="tablist">
-            <button id="tab-rolling" role="tab" aria-selected="true" data-mode="rolling" class="btn btn-tab active">
-              RollingUpdate 滾動更新
-            </button>
-            <button id="tab-recreate" role="tab" aria-selected="false" data-mode="recreate" class="btn btn-tab">
-              Recreate 重建更新
-            </button>
-            <button id="tab-compare" role="tab" aria-selected="false" data-mode="compare" class="btn btn-tab">
-              同步並排對比 (Side-by-Side)
-            </button>
-          </div>
-
-          <div class="playback-bar">
-            <button id="btn-play" type="button" class="btn btn-primary">▶ 播放動畫</button>
-            <button id="btn-prev" type="button" class="btn">上一步</button>
-            <button id="btn-next" type="button" class="btn">下一步</button>
-            <button id="btn-reset" type="button" class="btn">重置</button>
-
-            <div class="speed-group">
-              <button type="button" data-speed="2400" class="speed-btn">0.5x</button>
-              <button type="button" data-speed="1400" class="speed-btn active">1x</button>
-              <button type="button" data-speed="750" class="speed-btn">2x</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- View Mode Switcher -->
-        <div class="view-switcher-bar">
-          <div class="view-switcher-group">
-            <span class="muted-xs" style="font-weight: 600;">檢視視角：</span>
-            <div role="group" aria-label="檢視視角切換" class="speed-group">
-              <button id="view-replicaset" type="button" data-view="replicaset" aria-pressed="true" class="view-btn active">
-                ReplicaSet 視角
-              </button>
-              <button id="view-node" type="button" data-view="node" aria-pressed="false" class="view-btn">
-                Node 視角
-              </button>
-            </div>
-          </div>
-          <span id="view-mode-desc" class="muted-xs">邏輯控制視角：依舊版 (v1) 與新版 (v2) ReplicaSet 分組，觀察 Deployment Controller 如何控制副本數擴縮。</span>
-        </div>
-
-        <!-- Parameters & Presets -->
-        <div style="display: flex; flex-direction: column; gap: 12px;">
-          <div id="presets-row" class="presets-row">
-            <span class="muted-xs" style="font-weight: 600;">快速參數情境：</span>
-            <button type="button" data-preset="4,1,1" class="btn preset-btn">平衡預設 (4 / Surge 1 / Unavail 1)</button>
-            <button type="button" data-preset="4,1,0" class="btn preset-btn">零容量下降 (4 / Surge 1 / Unavail 0)</button>
-            <button type="button" data-preset="4,0,1" class="btn preset-btn">零額外資源 (4 / Surge 0 / Unavail 1)</button>
-            <button type="button" data-preset="4,2,2" class="btn preset-btn">快速切換 (4 / Surge 2 / Unavail 2)</button>
-          </div>
-
-          <div class="sliders-grid">
-            <div class="surface-inset slider-card">
-              <div class="slider-head">
-                <label for="slider-replicas" style="font-weight: 600;">replicas（期望副本數）</label>
-                <span id="val-replicas" class="slider-val">4</span>
-              </div>
-              <input id="slider-replicas" type="range" min="2" max="6" step="1" value="4" />
-              <p class="muted-xs">穩定狀態時叢集應維持的 Pod 總數</p>
-            </div>
-
-            <div id="box-maxsurge" class="surface-inset slider-card">
-              <div class="slider-head">
-                <label for="slider-surge" style="font-weight: 600;">maxSurge（最大超出數）</label>
-                <span id="badge-surge-na" class="hidden badge" style="background-color: var(--secondary); color: var(--muted);">Recreate 不適用</span>
-                <span id="val-surge" class="slider-val">1</span>
-              </div>
-              <input id="slider-surge" type="range" min="0" max="3" step="1" value="1" />
-              <p class="muted-xs">更新期間最多可額外建立的 Pod 數量</p>
-            </div>
-
-            <div id="box-maxunavail" class="surface-inset slider-card">
-              <div class="slider-head">
-                <label for="slider-unavail" style="font-weight: 600;">maxUnavailable（最大不可用）</label>
-                <span id="badge-unavail-na" class="hidden badge" style="background-color: var(--secondary); color: var(--muted);">Recreate 不適用</span>
-                <span id="val-unavail" class="slider-val">1</span>
-              </div>
-              <input id="slider-unavail" type="range" min="0" max="3" step="1" value="1" />
-              <p class="muted-xs">更新期間最多允許多少個 Pod 處於未就緒</p>
-            </div>
-          </div>
-
-          <div id="validation-notice" class="hidden notice-box tint-warning" role="status">
-            Kubernetes 規定 <code>maxSurge</code> 與 <code>maxUnavailable</code> 不可同時為 0，已自動調整為 1 以確保更新能夠推進。
-          </div>
-        </div>
-
-        <!-- Visualizer Stage -->
-        <div id="visualizer-stage"></div>
-      </section>
-
-      <!-- Deep-Dive Mechanism Explanations -->
-      <section id="mechanisms-section">
-        <h2>更新機制深度解析</h2>
-        <div class="mech-grid">
-          <article class="surface-card mech-card">
-            <div class="mech-head">
-              <h3>RollingUpdate（滾動更新）</h3>
-              <span class="badge tint-success">K8s 預設策略 • 零中斷</span>
-            </div>
-            <p class="muted-xs" style="font-size: 14px;">
-              <strong style="color: var(--text);">核心原理：</strong>
-              當修改 Deployment 的 <code class="inline-code">spec.template</code>（例如更新映像檔版本）時，Deployment Controller 會建立一個全新的 ReplicaSet（v2），並依照 <code class="inline-code">maxSurge</code> 與 <code class="inline-code">maxUnavailable</code> 的限制，交錯進行「擴容新版」與「縮容舊版」，直到所有副本都完成替換。
-            </p>
-            <div class="surface-inset" style="padding: 12px; font-size: 12px;">
-              <div style="font-weight: 600; margin-bottom: 6px;">數量控制公式（設期望副本為 R）：</div>
-              <ul style="margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px;">
-                <li><strong style="color: var(--text);">Pod 總數上限：</strong><code>R + maxSurge</code>（例如 4 + 1 = 5 個）</li>
-                <li><strong style="color: var(--text);">最少可用 Pod：</strong><code>max(0, R - maxUnavailable)</code>（例如 4 - 1 = 3 個）</li>
-                <li><strong style="color: var(--text);">不可同時為 0：</strong>若兩者皆為 0，無法建立新 Pod 也無法刪除舊 Pod，更新會被拒絕或卡住。</li>
-              </ul>
-            </div>
-            <div style="font-size: 12px; color: var(--muted);">
-              <div style="font-weight: 600; color: var(--text); margin-bottom: 4px;">為什麼 readinessProbe 與 preStop 不可或缺？</div>
-              <p>Controller 必須等待新版 Pod 通過 <code>readinessProbe</code> 後，才會認定該 Pod「可用」並繼續刪除舊 Pod。搭配 <code>lifecycle.preStop</code> 延遲關閉連線，可避免舊 Pod 在 Endpoints 尚未同步移除前收到新請求。</p>
-            </div>
-            <div style="padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted);">
-              <strong style="color: var(--text);">適用場景：</strong>無狀態 Web 服務、REST / gRPC API、需高可用性 (SLA) 與支援新舊版短暫共存的微服務。
-            </div>
-          </article>
-
-          <article class="surface-card mech-card">
-            <div class="mech-head">
-              <h3>Recreate（重建更新）</h3>
-              <span class="badge tint-error">全數先刪後建 • 會中斷</span>
-            </div>
-            <p class="muted-xs" style="font-size: 14px;">
-              <strong style="color: var(--text);">核心原理：</strong>
-              Deployment Controller 會先將舊版 ReplicaSet（v1）的副本數直接縮減至 <code class="inline-code">0</code>，並等待所有舊版 Pod 完全終止（Terminated）且釋放資源後，才將新版 ReplicaSet（v2）擴容至目標 <code class="inline-code">replicas</code> 數量。
-            </p>
-            <div class="surface-inset" style="padding: 12px; font-size: 12px;">
-              <div style="font-weight: 600; margin-bottom: 6px;">為什麼必定發生服務中斷 (Downtime)？</div>
-              <p style="color: var(--muted);">
-                從舊版 Pod 進入 <code>Terminating</code> 並從 Service Endpoints 移除開始，直到新版 Pod 建立完成並通過 <code>readinessProbe</code> 的這段空窗期內，叢集中沒有任何可用的 Endpoint，所有進入 Service 的流量都會遭遇連線失敗或 <strong style="color: var(--error);">503 Service Unavailable</strong>。
-              </p>
-            </div>
-            <div style="font-size: 12px; color: var(--muted);">
-              <div style="font-weight: 600; color: var(--text); margin-bottom: 4px;">主要優點與限制</div>
-              <p>新舊版本「絕對不會同時運行」，因此不需要擔心版本不相容或額外運算資源（尖峰 Pod 數不超過 <code>replicas</code>）。設定時不可填寫 <code>rollingUpdate</code> 區塊。</p>
-            </div>
-            <div style="padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted);">
-              <strong style="color: var(--text);">適用場景：</strong>掛載 <code>ReadWriteOnce</code> (RWO) 磁碟鎖定的服務、破壞性資料庫 Schema 升級、單例背景排程器或開發測試環境。
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <!-- Comparison Matrix Table -->
-      <section id="comparison-section" class="surface-card" style="padding: 20px;">
-        <h2>RollingUpdate vs Recreate 完整比較表</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>比較項目</th>
-                <th style="color: var(--primary);">RollingUpdate（滾動更新）</th>
-                <th style="color: var(--error);">Recreate（重建更新）</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>更新流程</td>
-                <td>逐步建立新 Pod 並等待就緒後，才分批刪除舊 Pod</td>
-                <td>先將所有舊 Pod 全數刪除完畢，才一次建立所有新 Pod</td>
-              </tr>
-              <tr>
-                <td>服務中斷 (Downtime)</td>
-                <td><strong style="color: var(--success);">無中斷</strong>（需正確設定 <code>readinessProbe</code>）</td>
-                <td><strong style="color: var(--error);">有明確中斷空窗</strong>（可用 Pod 數降為 0）</td>
-              </tr>
-              <tr>
-                <td>新舊版本共存</td>
-                <td>是（更新期間 v1 與 v2 會同時服務流量）</td>
-                <td>否（確保任一時刻僅存在單一版本）</td>
-              </tr>
-              <tr>
-                <td>峰值資源需求</td>
-                <td>較高（最多同時存在 <code>replicas + maxSurge</code> 個 Pod）</td>
-                <td>最低（最多不超過 <code>replicas</code> 個 Pod）</td>
-              </tr>
-              <tr>
-                <td>關鍵設定參數</td>
-                <td><code>maxSurge</code>、<code>maxUnavailable</code></td>
-                <td>僅需 <code>strategy.type: Recreate</code></td>
-              </tr>
-              <tr>
-                <td>回滾方式</td>
-                <td><code>kubectl rollout undo</code>（同樣以滾動方式回退）</td>
-                <td><code>kubectl rollout undo</code>（同樣先全刪再重建舊版）</td>
-              </tr>
-              <tr>
-                <td>典型適用場景</td>
-                <td>正式環境線上服務、無狀態 Web/API、微服務</td>
-                <td>RWO 獨占儲存卷、不相容資料格式遷移、單例作業</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- Live Synced YAML Example Viewer -->
-      <section id="yaml-section" class="surface-card" style="padding: 20px; display: flex; flex-direction: column; gap: 16px;">
-        <div class="yaml-header">
+      <!-- Interactive End-to-End Architecture Map -->
+      <section id="panorama-section" class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
           <div>
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-              <h2>K8s Deployment YAML 範例</h2>
-              <span class="badge tint-primary">已與上方模擬參數同步</span>
-            </div>
-            <p class="muted-xs" style="margin-top: 4px;">調整上方的 replicas、maxSurge 與 maxUnavailable 滑桿，下方標記的 YAML 設定行會即時更新。</p>
+            <h2>端到端全景互動架構圖</h2>
+            <p class="muted-xs" style="margin-top: 2px;">點擊步驟按鈕或架構圖中的任一元件，觀察不同佈署階段如何串聯流量。</p>
           </div>
-          <div class="yaml-controls">
-            <div role="tablist" aria-label="YAML 範例切換" class="speed-group">
-              <button id="yaml-tab-rolling" type="button" data-yaml="rolling" class="speed-btn yaml-tab active" style="padding: 6px 12px;">RollingUpdate YAML</button>
-              <button id="yaml-tab-recreate" type="button" data-yaml="recreate" class="speed-btn yaml-tab" style="padding: 6px 12px;">Recreate YAML</button>
-            </div>
-            <button id="btn-copy-yaml" type="button" class="btn">複製 YAML</button>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <button id="btn-tour-toggle" type="button" class="btn btn-primary">▶ 自動導覽</button>
+            <button id="btn-tour-prev" type="button" class="btn">上一步</button>
+            <button id="btn-tour-next" type="button" class="btn">下一步</button>
           </div>
         </div>
 
-        <div class="surface-inset yaml-box">
-          <pre id="yaml-code-output"></pre>
+        <!-- Stage Stepper -->
+        <div id="stage-buttons-row" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+
+        <!-- Diagram Canvas -->
+        <div id="panorama-canvas" class="surface-inset stage-canvas" style="padding: 18px;">
+          <svg id="panorama-svg" class="traffic-overlay" aria-hidden="true"></svg>
+
+          <div class="stage-layer arch-layout">
+            <!-- Left Side: Control Plane & Config -->
+            <div class="arch-side-col">
+              <div id="node-controlplane" data-stage="1" class="arch-node">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">Control Plane</strong>
+                  <span class="badge tint-primary">第 1 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;"><code>kube-apiserver</code> • <code>etcd</code> • <code>scheduler</code></div>
+                <div class="muted-xs" style="margin-top: 2px;">接收 YAML 宣告並調度 Pod</div>
+              </div>
+
+              <div id="node-config" data-stage="2" class="arch-node">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">ConfigMap &amp; Secret</strong>
+                  <span class="badge tint-primary">第 2 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;">環境變數 / 設定檔掛載</div>
+                <div class="muted-xs" style="margin-top: 2px;">搭配 Startup / Readiness / Liveness Probe</div>
+              </div>
+            </div>
+
+            <!-- Center: Traffic Path -->
+            <div class="arch-main-flow">
+              <div id="node-user" data-stage="7" class="arch-node" style="max-width: 300px; text-align: center;">
+                <strong style="font-size: 13px;">外部使用者 (Client / Browser)</strong>
+                <div class="muted-xs" style="margin-top: 2px;"><code>https://shop.example.com/api</code></div>
+              </div>
+
+              <div id="node-gateway" data-stage="5" class="arch-node" style="max-width: 360px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">Gateway API（Gateway + HTTPRoute）</strong>
+                  <span class="badge tint-primary">第 5 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;">TLS 終止 • Path / Header L7 路由 • Canary 權重分流</div>
+              </div>
+
+              <div id="node-service" data-stage="4" class="arch-node" style="max-width: 360px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">Service &amp; EndpointSlice</strong>
+                  <span class="badge tint-primary">第 4 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;">穩定虛擬 IP / DNS • 自動追蹤就緒 Pod IP</div>
+              </div>
+
+              <div class="arch-row-pair">
+                <div id="node-deployment" data-stage="3" class="arch-node">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                    <strong style="font-size: 13px;">Deployment / ReplicaSet</strong>
+                    <span class="badge tint-success">第 3 課</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 4px;">RollingUpdate / Recreate 版本平滑切換</div>
+                </div>
+
+                <div id="node-pods" data-stage="1" class="arch-node">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                    <strong style="font-size: 13px;">Worker Nodes &amp; Pods</strong>
+                    <span class="badge tint-success">第 1 / 6 課</span>
+                  </div>
+                  <div class="muted-xs" style="margin-top: 4px;"><code>kubelet</code> 守護容器 • 故障自動重啟與跨節點補建</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Side: Observability & Autoscaling -->
+            <div class="arch-side-col">
+              <div id="node-hpa" data-stage="6" class="arch-node">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">Metrics Server + HPA</strong>
+                  <span class="badge tint-warning">第 6 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;">監控 CPU/Mem • 達門檻自動擴展與冷卻縮小</div>
+              </div>
+
+              <div id="node-selfheal" data-stage="6" class="arch-node">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                  <strong style="font-size: 13px;">故障自癒迴圈</strong>
+                  <span class="badge tint-error">第 6 課</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;">OOM / Deadlock 原地重啟 • Node 離線重建</div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div class="surface-inset" style="padding: 14px;">
-          <div style="font-size: 12px; font-weight: 600;">實戰驗證指令（kubectl 常用操作）</div>
-          <div id="kubectl-cheatsheet" class="cheatsheet-grid"></div>
+        <!-- Stage Details Banner -->
+        <div id="stage-detail-card" class="surface-inset" style="padding: 14px; border-left: 4px solid var(--primary); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+          <div style="display: flex; flex-direction: column; gap: 4px; max-width: 780px;">
+            <strong id="stage-detail-title" style="font-size: 14px;"></strong>
+            <p id="stage-detail-desc" class="muted-xs" style="font-size: 13px;"></p>
+          </div>
+          <a id="stage-detail-link" class="btn btn-primary" href="./01-cluster-and-pod/index.html">進入本課動畫 →</a>
         </div>
+      </section>
+
+      <!-- 7 Lessons Curriculum Grid -->
+      <section id="curriculum-section" style="display: flex; flex-direction: column; gap: 12px;">
+        <h2>完整 7 堂漸進式視覺化課程</h2>
+        <p class="muted-xs" style="font-size: 13px;">每一課皆包含獨立互動模擬器、即時動畫圖解與可複製套用的 Kubernetes YAML 範例。</p>
+        <div id="curriculum-grid" class="curriculum-grid"></div>
       </section>
 
     </main>
 
+    <div id="lesson-pager-mount"></div>
+
     <footer class="site-footer">
-      <span>Kubernetes Deployment Strategy Interactive Guide</span>
-      <span>離線單檔版（無外部相依）• 搭配 deployment-rolling-update.yaml / deployment-recreate.yaml 使用</span>
+      <span>Kubernetes 從無到有佈署互動圖解</span>
+      <span>純原生 HTML / CSS / JS • GitHub Pages 多頁互動教學網站</span>
     </footer>
   </div>
 
+  <script src="./shared/nav.js"></script>
   <script>
     (function () {
       'use strict';
 
-      // =========================================================================
-      // 1. State Machine Generators
-      // =========================================================================
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: 'home', basePath: '.' });
+      }
 
-      var WORKER_NODES = [
-        { id: 'worker-node-1', zone: 'zone-a', cpuCapM: 400, memCapMi: 512 },
-        { id: 'worker-node-2', zone: 'zone-b', cpuCapM: 400, memCapMi: 512 },
-        { id: 'worker-node-3', zone: 'zone-c', cpuCapM: 400, memCapMi: 512 }
+      var STAGES = [
+        {
+          id: 1,
+          title: '步驟 1：建立叢集認知與第一個 Pod（第 1 課）',
+          desc: '透過 kubectl apply 將宣告送到 kube-apiserver 存入 etcd，kube-scheduler 挑選 Worker Node 後由 kubelet 啟動容器。同時對比裸 Pod 與 Deployment 的自癒差異。',
+          href: './01-cluster-and-pod/index.html',
+          manifest: 'manifests/01-namespace-and-pod.yaml',
+          activeIds: ['node-controlplane', 'node-pods'],
+          flows: [['node-controlplane', 'node-pods', 'var(--primary)']]
+        },
+        {
+          id: 2,
+          title: '步驟 2：注入設定檔與三大健康檢查 Probe（第 2 課）',
+          desc: '用 ConfigMap 與 Secret 將組態及密鑰注入容器，並配置 startupProbe、readinessProbe 與 livenessProbe 區分「摘除流量」與「重啟容器」。',
+          href: './02-config-and-probes/index.html',
+          manifest: 'manifests/02-configmap-secret.yaml',
+          activeIds: ['node-config', 'node-pods'],
+          flows: [['node-config', 'node-pods', 'var(--primary)']]
+        },
+        {
+          id: 3,
+          title: '步驟 3：Deployment 管理副本與版本更新策略（第 3 課）',
+          desc: '使用 Deployment 控制 ReplicaSet，支援 RollingUpdate 零中斷更新與 Recreate 清場重建，並可切換 ReplicaSet 與 Worker Node 雙視角。',
+          href: './03-deployment/index.html',
+          manifest: 'manifests/03-deployment-rolling-update.yaml',
+          activeIds: ['node-controlplane', 'node-deployment', 'node-pods'],
+          flows: [['node-deployment', 'node-pods', 'var(--v2)']]
+        },
+        {
+          id: 4,
+          title: '步驟 4：Service 提供穩定虛擬 IP 與內部負載平衡（第 4 課）',
+          desc: 'Pod IP 會因重啟而改變；Service 透過 Label Selector 與 EndpointSlice 自動維護就緒清單，提供 ClusterIP / NodePort / LoadBalancer 導流。',
+          href: './04-service-networking/index.html',
+          manifest: 'manifests/04-services.yaml',
+          activeIds: ['node-service', 'node-pods'],
+          flows: [['node-service', 'node-pods', 'var(--v1)']]
+        },
+        {
+          id: 5,
+          title: '步驟 5：Gateway API 打造 L7 外部入口與金絲雀分流（第 5 課）',
+          desc: '新一代官方標準將 GatewayClass、Gateway 與 HTTPRoute 依角色解耦，實現 TLS 終止、Host/Path/Header 精準路由與權重比例灰度切換。',
+          href: './05-gateway-api/index.html',
+          manifest: 'manifests/05-gateway-api.yaml',
+          activeIds: ['node-user', 'node-gateway', 'node-service', 'node-pods'],
+          flows: [
+            ['node-user', 'node-gateway', 'var(--primary)'],
+            ['node-gateway', 'node-service', 'var(--v2)'],
+            ['node-service', 'node-pods', 'var(--v2)']
+          ]
+        },
+        {
+          id: 6,
+          title: '步驟 6：HPA 自動擴縮容與故障自動重啟（第 6 課）',
+          desc: 'Metrics Server 回報負載給 HPA，CPU 超標時立即擴展 (Scale Out)、低於目標等待冷卻視窗後縮小 (Scale In)；故障時 kubelet 與 Controller 自動重啟或跨節點補建。',
+          href: './06-hpa-and-self-healing/index.html',
+          manifest: 'manifests/06-hpa.yaml',
+          activeIds: ['node-hpa', 'node-selfheal', 'node-deployment', 'node-pods'],
+          flows: [
+            ['node-pods', 'node-hpa', 'var(--warning)'],
+            ['node-hpa', 'node-deployment', 'var(--warning)'],
+            ['node-selfheal', 'node-pods', 'var(--error)']
+          ]
+        },
+        {
+          id: 7,
+          title: '步驟 7：從 0 到上線端到端完整實戰沙盒（第 7 課）',
+          desc: '依序執行 Namespace → ConfigMap/Secret → Deployment → Service → Gateway + HTTPRoute → HPA，見證空白叢集長出完整線上服務。',
+          href: './07-end-to-end-deploy/index.html',
+          manifest: 'manifests/01..06 全部串聯',
+          activeIds: ['node-controlplane', 'node-config', 'node-user', 'node-gateway', 'node-service', 'node-deployment', 'node-pods', 'node-hpa', 'node-selfheal'],
+          flows: [
+            ['node-user', 'node-gateway', 'var(--primary)'],
+            ['node-gateway', 'node-service', 'var(--v2)'],
+            ['node-service', 'node-pods', 'var(--v2)'],
+            ['node-pods', 'node-hpa', 'var(--warning)']
+          ]
+        }
       ];
-      var POD_CPU_REQ_M = 100;
-      var POD_MEM_REQ_MI = 128;
 
-      function clonePods(list) {
-        return list.map(function (p) {
-          return { id: p.id, version: p.version, status: p.status, node: p.node };
-        });
-      }
-
-      function pickLeastLoadedNode(oldPods, newPods) {
-        var counts = {};
-        for (var i = 0; i < WORKER_NODES.length; i++) {
-          counts[WORKER_NODES[i].id] = 0;
+      var CURRICULUM = [
+        {
+          num: '01',
+          badge: '基礎起點',
+          title: '叢集架構與第一個 Pod',
+          desc: '圖解 kubectl apply 如何經由 API Server、etcd 與 Scheduler 將 Pod 排程到 Node，並實驗裸 Pod 與 Deployment 自癒差別。',
+          href: './01-cluster-and-pod/index.html',
+          yaml: '01-namespace-and-pod.yaml'
+        },
+        {
+          num: '02',
+          badge: '組態與體檢',
+          title: 'ConfigMap、Secret 與三大 Probe',
+          desc: '比較環境變數與磁碟熱掛載差異，並實測 startupProbe、readinessProbe（摘除流量）與 livenessProbe（重啟容器）行為。',
+          href: './02-config-and-probes/index.html',
+          yaml: '02-configmap-secret.yaml'
+        },
+        {
+          num: '03',
+          badge: '雙視角動畫',
+          title: 'Deployment 更新策略',
+          desc: '完整模擬 RollingUpdate 與 Recreate 更新機制、maxSurge/maxUnavailable 參數控制，並切換 ReplicaSet 與 Worker Node 雙視角。',
+          href: './03-deployment/index.html',
+          yaml: '03-deployment-*.yaml'
+        },
+        {
+          num: '04',
+          badge: '內部網路',
+          title: 'Service 導流與 EndpointSlice',
+          desc: '動畫比較 ClusterIP、NodePort 與 LoadBalancer 封包路徑，並演示 Pod 崩潰換 IP 時 EndpointSlice 如何無感更新。',
+          href: './04-service-networking/index.html',
+          yaml: '04-services.yaml'
+        },
+        {
+          num: '05',
+          badge: '重點章節',
+          title: 'Gateway API 路由與金絲雀分流',
+          desc: '掌握 GatewayClass / Gateway / HTTPRoute 分層設計，使用 L7 請求發包器與 Canary 權重滑桿即時觀察流量切分。',
+          href: './05-gateway-api/index.html',
+          yaml: '05-gateway-api.yaml'
+        },
+        {
+          num: '06',
+          badge: '彈性與高可用',
+          title: 'HPA 自動擴縮與故障自癒',
+          desc: '演示 CPU 達標自動擴展、冷卻視窗縮小，以及 OOM 崩潰原地重啟、CrashLoopBackOff、liveness 強制重啟與 Node 當機重建。',
+          href: './06-hpa-and-self-healing/index.html',
+          yaml: '06-hpa.yaml'
+        },
+        {
+          num: '07',
+          badge: '端到端實戰',
+          title: '從 0 到上線完整佈署沙盒',
+          desc: '從零建立全部 6 層資源並接通外部 Gateway 流量，再現場演練版本升級、流量擴容與故障修復。',
+          href: './07-end-to-end-deploy/index.html',
+          yaml: '全部 manifests 串聯'
         }
-        var all = oldPods.concat(newPods);
-        for (var j = 0; j < all.length; j++) {
-          if (all[j].node && Object.prototype.hasOwnProperty.call(counts, all[j].node)) {
-            counts[all[j].node]++;
-          }
-        }
-        var bestNode = WORKER_NODES[0].id;
-        var bestCount = counts[bestNode];
-        for (var k = 1; k < WORKER_NODES.length; k++) {
-          var nid = WORKER_NODES[k].id;
-          if (counts[nid] < bestCount) {
-            bestCount = counts[nid];
-            bestNode = nid;
-          }
-        }
-        return bestNode;
-      }
+      ];
 
-      function computeMetrics(oldPods, newPods, replicas) {
-        var oldReady = 0, oldTerm = 0, newReady = 0, newCreating = 0;
-        for (var i = 0; i < oldPods.length; i++) {
-          if (oldPods[i].status === 'ready') oldReady++;
-          else if (oldPods[i].status === 'terminating') oldTerm++;
-        }
-        for (var j = 0; j < newPods.length; j++) {
-          if (newPods[j].status === 'ready') newReady++;
-          else if (newPods[j].status === 'creating') newCreating++;
-        }
-        var totalReady = oldReady + newReady;
-        var totalPods = oldPods.length + newPods.length;
-        var availabilityPct = replicas > 0 ? Math.min(100, Math.round((totalReady / replicas) * 100)) : 0;
-        return {
-          oldReady: oldReady,
-          oldTerm: oldTerm,
-          newReady: newReady,
-          newCreating: newCreating,
-          totalReady: totalReady,
-          totalPods: totalPods,
-          availabilityPct: availabilityPct,
-          isDowntime: totalReady === 0
-        };
-      }
+      var activeStageIdx = 4; // Highlight Gateway / end-to-end link or step 5 by default, wait let's start at Step 7 (Full Panorama)
+      activeStageIdx = 6;
+      var tourTimer = null;
+      var rafId = null;
+      var activeFlows = [];
 
-      function generateRollingUpdateSteps(replicas, maxSurge, maxUnavailable) {
-        if (maxSurge === 0 && maxUnavailable === 0) {
-          maxSurge = 1;
-        }
-        var maxPods = replicas + maxSurge;
-        var minAvailable = Math.max(0, replicas - maxUnavailable);
+      var elStageButtons = document.getElementById('stage-buttons-row');
+      var elCanvas = document.getElementById('panorama-canvas');
+      var elSvg = document.getElementById('panorama-svg');
+      var elDetailTitle = document.getElementById('stage-detail-title');
+      var elDetailDesc = document.getElementById('stage-detail-desc');
+      var elDetailLink = document.getElementById('stage-detail-link');
+      var elBtnToggle = document.getElementById('btn-tour-toggle');
+      var elBtnPrev = document.getElementById('btn-tour-prev');
+      var elBtnNext = document.getElementById('btn-tour-next');
+      var elCurrGrid = document.getElementById('curriculum-grid');
 
-        var oldPods = [];
-        var newPods = [];
-        for (var i = 1; i <= replicas; i++) {
-          oldPods.push({
-            id: 'v1-' + i,
-            version: 'v1',
-            status: 'ready',
-            node: pickLeastLoadedNode(oldPods, newPods)
-          });
-        }
-        var nextNewIdx = 1;
-        var steps = [];
-
-        steps.push({
-          stepIndex: 0,
-          title: '初始穩定狀態',
-          description: '叢集共有 ' + replicas + ' 個 v1 Pod 穩定運行中。觸發映像檔更新至 v2 (nginx:1.27-alpine)，Deployment Controller 依據 maxPods=' + maxPods + '（replicas+' + maxSurge + '）與 minAvailable=' + minAvailable + '（replicas-' + maxUnavailable + '）開始計算滾動更新批次。',
-          oldPods: clonePods(oldPods),
-          newPods: clonePods(newPods),
-          metrics: computeMetrics(oldPods, newPods, replicas),
-          maxPods: maxPods,
-          minAvailable: minAvailable,
-          isFinal: false
-        });
-
-        for (var iter = 0; iter < 40; iter++) {
-          var m = computeMetrics(oldPods, newPods, replicas);
-          if (oldPods.length === 0 && m.newReady === replicas && m.newCreating === 0) {
-            break;
-          }
-
-          if (m.oldTerm > 0 || m.newCreating > 0) {
-            var removedCount = m.oldTerm;
-            var readyNewCount = m.newCreating;
-
-            oldPods = oldPods.filter(function (p) { return p.status !== 'terminating'; });
-            for (var k = 0; k < newPods.length; k++) {
-              if (newPods[k].status === 'creating') {
-                newPods[k].status = 'ready';
-              }
-            }
-
-            var afterM = computeMetrics(oldPods, newPods, replicas);
-            var isDone = (oldPods.length === 0 && newPods.length === replicas && afterM.newReady === replicas);
-
-            var parts = [];
-            if (readyNewCount > 0) {
-              parts.push(readyNewCount + ' 個新版 v2 Pod 通過 readinessProbe 進入 Ready 狀態，Service 開始將流量導向它們');
-            }
-            if (removedCount > 0) {
-              parts.push(removedCount + ' 個舊版 v1 Pod 完成 graceful shutdown 並已徹底刪除');
-            }
-            if (isDone) {
-              parts.push('所有副本皆已平滑升級至 v2，全程零服務中斷！');
-            }
-
-            steps.push({
-              stepIndex: steps.length,
-              title: isDone ? '滾動更新完成' : '狀態收斂與就緒切換',
-              description: parts.join('；') + '。目前可用 Pod：' + afterM.totalReady + '/' + replicas + '。',
-              oldPods: clonePods(oldPods),
-              newPods: clonePods(newPods),
-              metrics: afterM,
-              maxPods: maxPods,
-              minAvailable: minAvailable,
-              isFinal: isDone
-            });
-
-            if (isDone) break;
-          } else {
-            var total = oldPods.length + newPods.length;
-            var totalReady = m.oldReady + m.newReady;
-            var canCreate = Math.max(0, Math.min(replicas - newPods.length, maxPods - total));
-            var canScaleDown = Math.max(0, Math.min(m.oldReady, totalReady - minAvailable));
-
-            for (var c = 0; c < canCreate; c++) {
-              newPods.push({
-                id: 'v2-' + (nextNewIdx++),
-                version: 'v2',
-                status: 'creating',
-                node: pickLeastLoadedNode(oldPods, newPods)
-              });
-            }
-
-            var markedDown = 0;
-            for (var idx = oldPods.length - 1; idx >= 0 && markedDown < canScaleDown; idx--) {
-              if (oldPods[idx].status === 'ready') {
-                oldPods[idx].status = 'terminating';
-                markedDown++;
-              }
-            }
-
-            var recM = computeMetrics(oldPods, newPods, replicas);
-            var descParts = [];
-            if (canCreate > 0) {
-              descParts.push('建立 ' + canCreate + ' 個新版 v2 Pod（目前總數 ' + recM.totalPods + ' <= 上限 ' + maxPods + '），等待 readinessProbe 檢查');
-            }
-            if (markedDown > 0) {
-              descParts.push('同時將 ' + markedDown + ' 個舊版 v1 Pod 標記為 Terminating（從 Service Endpoints 移除，維持至少 ' + recM.totalReady + ' >= ' + minAvailable + ' 個可用 Pod）');
-            }
-            if (descParts.length === 0) {
-              break;
-            }
-
-            steps.push({
-              stepIndex: steps.length,
-              title: 'Controller 排程擴縮批次',
-              description: descParts.join('，並') + '。',
-              oldPods: clonePods(oldPods),
-              newPods: clonePods(newPods),
-              metrics: recM,
-              maxPods: maxPods,
-              minAvailable: minAvailable,
-              isFinal: false
-            });
-          }
-        }
-
-        return steps;
-      }
-
-      function generateRecreateSteps(replicas) {
-        var steps = [];
-        var v1Ready = [];
-        for (var i = 1; i <= replicas; i++) {
-          v1Ready.push({
-            id: 'v1-' + i,
-            version: 'v1',
-            status: 'ready',
-            node: pickLeastLoadedNode(v1Ready, [])
-          });
-        }
-
-        steps.push({
-          stepIndex: 0,
-          title: '初始穩定狀態',
-          description: '所有 ' + replicas + ' 個 v1 Pod 正常提供服務。收到更新為 v2 的請求後，Recreate 策略不會先建立新 Pod，而是準備全面清場。',
-          oldPods: clonePods(v1Ready),
-          newPods: [],
-          metrics: computeMetrics(v1Ready, [], replicas),
-          maxPods: replicas,
-          minAvailable: 0,
-          isFinal: false
-        });
-
-        var v1Term = v1Ready.map(function (p) {
-          return { id: p.id, version: 'v1', status: 'terminating', node: p.node };
-        });
-        steps.push({
-          stepIndex: 1,
-          title: '全面終止舊版 Pod（服務中斷開始）',
-          description: '將舊版 ReplicaSet 副本數直接設為 0，所有 ' + replicas + ' 個 v1 Pod 同時進入 Terminating 並移出 Service Endpoints。此時可用 Pod 降為 0，請求開始出現 503 中斷！',
-          oldPods: clonePods(v1Term),
-          newPods: [],
-          metrics: computeMetrics(v1Term, [], replicas),
-          maxPods: replicas,
-          minAvailable: 0,
-          isFinal: false
-        });
-
-        steps.push({
-          stepIndex: 2,
-          title: '舊版完全清除（持續中斷）',
-          description: '所有 v1 Pod 已徹底終止並釋放掛載資源（例如 ReadWriteOnce PVC 鎖定已解除）。叢集中目前共有 0 個 Pod，服務持續中斷。',
-          oldPods: [],
-          newPods: [],
-          metrics: computeMetrics([], [], replicas),
-          maxPods: replicas,
-          minAvailable: 0,
-          isFinal: false
-        });
-
-        var v2Creating = [];
-        for (var j = 1; j <= replicas; j++) {
-          v2Creating.push({
-            id: 'v2-' + j,
-            version: 'v2',
-            status: 'creating',
-            node: pickLeastLoadedNode([], v2Creating)
-          });
-        }
-        steps.push({
-          stepIndex: 3,
-          title: '同步建立所有新版 Pod（持續中斷）',
-          description: '確認舊版歸零後，一次建立 ' + replicas + ' 個新版 v2 Pod 並執行 Container 啟動與 readinessProbe 檢查，尚未就緒前 Service 仍無可用端點。',
-          oldPods: [],
-          newPods: clonePods(v2Creating),
-          metrics: computeMetrics([], v2Creating, replicas),
-          maxPods: replicas,
-          minAvailable: 0,
-          isFinal: false
-        });
-
-        var v2Ready = v2Creating.map(function (p) {
-          return { id: p.id, version: 'v2', status: 'ready', node: p.node };
-        });
-        steps.push({
-          stepIndex: 4,
-          title: '新版全部就緒，恢復服務（更新完成）',
-          description: '所有 ' + replicas + ' 個新版 v2 Pod 通過 readinessProbe 並加入 Service Endpoints，對外流量完全恢復。整個過程保證新舊版本從未同時存在。',
-          oldPods: [],
-          newPods: clonePods(v2Ready),
-          metrics: computeMetrics([], v2Ready, replicas),
-          maxPods: replicas,
-          minAvailable: 0,
-          isFinal: true
-        });
-
-        return steps;
-      }
-
-      // =========================================================================
-      // 2. Application State
-      // =========================================================================
-
-      var state = {
-        mode: 'rolling',
-        viewMode: 'replicaset',
-        replicas: 4,
-        maxSurge: 1,
-        maxUnavailable: 1,
-        currentTick: 0,
-        isPlaying: false,
-        speedMs: 1400,
-        yamlMode: 'rolling',
-        timerId: null,
-        rollingSteps: [],
-        recreateSteps: [],
-        rafId: null,
-        activeFlows: []
-      };
-
-      // =========================================================================
-      // 3. DOM References
-      // =========================================================================
-
-      var elStage = document.getElementById('visualizer-stage');
-      var elBtnPlay = document.getElementById('btn-play');
-      var elBtnPrev = document.getElementById('btn-prev');
-      var elBtnNext = document.getElementById('btn-next');
-      var elBtnReset = document.getElementById('btn-reset');
-      var elPresetsRow = document.getElementById('presets-row');
-      var elBtnTheme = document.getElementById('btn-theme-toggle');
-      var elViewModeDesc = document.getElementById('view-mode-desc');
-
-      var elSliderReplicas = document.getElementById('slider-replicas');
-      var elSliderSurge = document.getElementById('slider-surge');
-      var elSliderUnavail = document.getElementById('slider-unavail');
-      var elValReplicas = document.getElementById('val-replicas');
-      var elValSurge = document.getElementById('val-surge');
-      var elValUnavail = document.getElementById('val-unavail');
-      var elBoxSurge = document.getElementById('box-maxsurge');
-      var elBoxUnavail = document.getElementById('box-maxunavail');
-      var elBadgeSurgeNa = document.getElementById('badge-surge-na');
-      var elBadgeUnavailNa = document.getElementById('badge-unavail-na');
-      var elValidationNotice = document.getElementById('validation-notice');
-
-      var elYamlOutput = document.getElementById('yaml-code-output');
-      var elBtnCopyYaml = document.getElementById('btn-copy-yaml');
-      var elCheatsheet = document.getElementById('kubectl-cheatsheet');
-
-      // Initialize theme from system preference
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        document.documentElement.setAttribute('data-theme', 'dark');
-        elBtnTheme.textContent = '切換淺色模式';
-      }
-
-      elBtnTheme.addEventListener('click', function () {
-        var current = document.documentElement.getAttribute('data-theme');
-        var next = current === 'dark' ? 'light' : 'dark';
-        document.documentElement.setAttribute('data-theme', next);
-        elBtnTheme.textContent = next === 'dark' ? '切換淺色模式' : '切換深色模式';
-        renderStageOnly();
-      });
-
-      // =========================================================================
-      // 4. Simulation Controls
-      // =========================================================================
-
-      function getTotalTicks() {
-        if (state.mode === 'rolling') return state.rollingSteps.length;
-        if (state.mode === 'recreate') return state.recreateSteps.length;
-        return Math.max(state.rollingSteps.length, state.recreateSteps.length);
-      }
-
-      function rebuildSteps(resetTick) {
-        state.rollingSteps = generateRollingUpdateSteps(state.replicas, state.maxSurge, state.maxUnavailable);
-        state.recreateSteps = generateRecreateSteps(state.replicas);
-        var maxTick = getTotalTicks() - 1;
-        if (resetTick) {
-          state.currentTick = 0;
-        } else if (state.currentTick > maxTick) {
-          state.currentTick = maxTick;
-        }
-        renderAll();
-      }
-
-      function stopPlayback() {
-        state.isPlaying = false;
-        if (state.timerId !== null) {
-          clearInterval(state.timerId);
-          state.timerId = null;
-        }
-        elBtnPlay.textContent = '▶ 播放動畫';
-      }
-
-      function startPlayback() {
-        var maxTick = getTotalTicks() - 1;
-        if (state.currentTick >= maxTick) {
-          state.currentTick = 0;
-          renderStageOnly();
-        }
-        state.isPlaying = true;
-        elBtnPlay.textContent = '⏸ 暫停動畫';
-        if (state.timerId !== null) clearInterval(state.timerId);
-        state.timerId = setInterval(function () {
-          var total = getTotalTicks();
-          if (state.currentTick < total - 1) {
-            state.currentTick++;
-            renderStageOnly();
-          } else {
-            stopPlayback();
-          }
-        }, state.speedMs);
-      }
-
-      function escapeHtml(str) {
-        return str
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-      }
-
-      // =========================================================================
-      // 5. Panel & Chart Rendering
-      // =========================================================================
-
-      function renderPodCard(pod, viewMode) {
-        var tintClass = '';
-        var statusClass = '';
-        var statusBadge = '';
-        var probeBar = '';
-        var dotColor = '';
-
-        if (pod.status === 'ready') {
-          tintClass = pod.version === 'v1' ? 'tint-v1' : 'tint-v2';
-          dotColor = pod.version === 'v1' ? 'var(--v1)' : 'var(--v2)';
-          statusBadge = '<span style="font-size: 12px; font-weight: 500;">Ready 1/1</span>';
-        } else if (pod.status === 'creating') {
-          tintClass = 'tint-creating';
-          statusClass = 'pod-creating';
-          dotColor = 'var(--warning)';
-          statusBadge = '<span style="font-size: 12px; font-weight: 500; color: var(--warning);">ReadinessProbe...</span>';
-          probeBar = '<div class="probe-bar-track"><div class="probe-bar-fill"></div></div>';
-        } else {
-          tintClass = 'tint-terminating';
-          statusClass = 'pod-terminating';
-          dotColor = 'var(--error)';
-          statusBadge = '<span style="font-size: 12px; font-weight: 500; color: var(--error);">Terminating</span>';
-        }
-
-        var vBg = pod.version === 'v1' ? 'var(--v1)' : 'var(--v2)';
-        var dotAnim = pod.status === 'ready' ? ' status-dot-live' : '';
-        var metaText = viewMode === 'node'
-          ? ('RS-' + pod.version)
-          : (pod.node ? pod.node.replace('worker-', '') : '');
-        var rightMeta = metaText + (pod.status === 'ready' ? ' • 接收流量' : '');
-
-        return (
-          '<div data-pod-id="' + pod.id + '" data-pod-status="' + pod.status + '" data-pod-version="' + pod.version + '" ' +
-            'class="pod-card ' + tintClass + ' ' + statusClass + '">' +
-            '<div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">' +
-              '<div style="display: flex; align-items: center; gap: 6px; min-width: 0;">' +
-                '<span class="dot' + dotAnim + '" style="width: 8px; height: 8px; background-color:' + dotColor + ';"></span>' +
-                '<code style="font-size: 12px; font-weight: 700;">' + pod.id + '</code>' +
-              '</div>' +
-              '<code style="font-size: 12px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background-color:' + vBg + '; color: var(--primary-fg);">' + pod.version + '</code>' +
-            '</div>' +
-            '<div style="margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px;">' +
-              statusBadge +
-              '<span class="muted-xs">' + rightMeta + '</span>' +
-            '</div>' +
-            probeBar +
-          '</div>'
-        );
-      }
-
-      function renderReplicaSetLanes(panelId, step) {
-        var v1Html = step.oldPods.length > 0
-          ? step.oldPods.map(function (p) { return renderPodCard(p, 'replicaset'); }).join('')
-          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">已無舊版 v1 Pod</div>';
-
-        var v2Html = step.newPods.length > 0
-          ? step.newPods.map(function (p) { return renderPodCard(p, 'replicaset'); }).join('')
-          : '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">尚未建立新版 v2 Pod</div>';
-
-        return (
-          '<div class="stage-layer rs-grid">' +
-            '<div id="rs-v1-' + panelId + '" class="surface-card rs-lane">' +
-              '<div class="rs-head">' +
-                '<div>' +
-                  '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v1（舊版）</div>' +
-                  '<div class="muted-xs"><code>nginx:1.25-alpine</code></div>' +
-                '</div>' +
-                '<code class="badge tint-v1" style="color: var(--text);">' + step.oldPods.length + ' Pod</code>' +
-              '</div>' +
-              '<div class="pods-list">' + v1Html + '</div>' +
-            '</div>' +
-
-            '<div id="rs-v2-' + panelId + '" class="surface-card rs-lane">' +
-              '<div class="rs-head">' +
-                '<div>' +
-                  '<div style="font-size: 12px; font-weight: 700;">ReplicaSet v2（新版）</div>' +
-                  '<div class="muted-xs"><code>nginx:1.27-alpine</code></div>' +
-                '</div>' +
-                '<code class="badge tint-v2" style="color: var(--text);">' + step.newPods.length + ' Pod</code>' +
-              '</div>' +
-              '<div class="pods-list">' + v2Html + '</div>' +
-            '</div>' +
-          '</div>'
-        );
-      }
-
-      function renderNodeLanes(panelId, step, isCompare) {
-        var allPods = step.oldPods.concat(step.newPods);
-        var gridCls = isCompare ? 'node-grid-compare' : 'node-grid';
-        var podsListCls = isCompare ? 'node-pods-compare' : 'pods-list';
-
-        var nodesHtml = WORKER_NODES.map(function (node) {
-          var nodePods = allPods.filter(function (p) { return p.node === node.id; });
-          var usedCpu = nodePods.length * POD_CPU_REQ_M;
-          var usedMem = nodePods.length * POD_MEM_REQ_MI;
-          var pct = Math.min(100, Math.round((usedCpu / node.cpuCapM) * 100));
-          var barColor = pct >= 75 ? 'var(--warning)' : (pct > 0 ? 'var(--primary)' : 'transparent');
-
-          var podsHtml = '';
-          if (nodePods.length > 0) {
-            podsHtml = nodePods.map(function (p) { return renderPodCard(p, 'node'); }).join('');
-          } else if (step.metrics.isDowntime) {
-            podsHtml = '<div class="badge tint-error" style="justify-content: center; width: 100%; padding: 10px 8px;">節點清空（無運行中 Pod）</div>';
-          } else {
-            podsHtml = '<div class="muted-xs" style="font-style: italic; padding: 12px 0; text-align: center;">節點閒置（0 Pod）</div>';
-          }
-
+      function renderCurriculum() {
+        elCurrGrid.innerHTML = CURRICULUM.map(function (c) {
           return (
-            '<div id="' + node.id + '-' + panelId + '" class="surface-card rs-lane">' +
-              '<div class="rs-head">' +
-                '<div>' +
-                  '<div style="font-size: 12px; font-weight: 700;"><code>' + node.id + '</code></div>' +
-                  '<div class="muted-xs"><code>' + node.zone + '</code></div>' +
+            '<article class="surface-card lesson-card">' +
+              '<div style="display: flex; flex-direction: column; gap: 8px;">' +
+                '<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">' +
+                  '<code class="badge tint-primary">第 ' + c.num + ' 課</code>' +
+                  '<span class="muted-xs" style="font-weight: 600;">' + c.badge + '</span>' +
                 '</div>' +
-                '<code class="badge ' + (nodePods.length > 0 ? 'tint-primary' : '') + '" style="' + (nodePods.length === 0 ? 'background-color: var(--secondary); color: var(--muted);' : '') + '">' + nodePods.length + ' Pod</code>' +
+                '<h3 style="font-size: 16px;">' + c.title + '</h3>' +
+                '<p class="muted-xs" style="font-size: 13px;">' + c.desc + '</p>' +
               '</div>' +
-              '<div style="display: flex; flex-direction: column; gap: 4px;">' +
-                '<div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);">' +
-                  '<span>資源配置</span>' +
-                  '<code style="color: var(--text);">CPU ' + usedCpu + 'm/' + node.cpuCapM + 'm • Mem ' + usedMem + 'Mi/' + node.memCapMi + 'Mi</code>' +
-                '</div>' +
-                '<div class="res-bar-track">' +
-                  '<div class="res-bar-fill" style="width:' + pct + '%; background-color:' + barColor + ';"></div>' +
-                '</div>' +
+              '<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border);">' +
+                '<code class="muted-xs">' + c.yaml + '</code>' +
+                '<a class="btn btn-primary" href="' + c.href + '">進入課程 →</a>' +
               '</div>' +
-              '<div class="' + podsListCls + '">' + podsHtml + '</div>' +
-            '</div>'
+            '</article>'
           );
         }).join('');
-
-        return '<div class="stage-layer ' + gridCls + '">' + nodesHtml + '</div>';
       }
 
-      function renderTimelineChartSvg(steps, activeIndex, panelId) {
-        var count = steps.length;
-        var colW = Math.max(46, Math.min(68, Math.floor(420 / count)));
-        var padLeft = 28;
-        var padRight = 14;
-        var padTop = 18;
-        var padBottom = 26;
-        var chartH = 74;
-        var width = padLeft + count * colW + padRight;
-        var height = padTop + chartH + padBottom;
-
-        var maxY = 1;
-        for (var i = 0; i < count; i++) {
-          if (steps[i].metrics.totalReady > maxY) maxY = steps[i].metrics.totalReady;
+      function stopFlows() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
         }
-        if (state.replicas > maxY) maxY = state.replicas;
-
-        var barsHtml = '';
-        for (var s = 0; s < count; s++) {
-          var step = steps[s];
-          var m = step.metrics;
-          var x = padLeft + s * colW + Math.floor((colW - 24) / 2);
-          var barW = 24;
-          var v1H = Math.round((m.oldReady / maxY) * chartH);
-          var v2H = Math.round((m.newReady / maxY) * chartH);
-          var isSelected = (s === activeIndex);
-
-          if (isSelected) {
-            barsHtml += '<rect x="' + (padLeft + s * colW + 2) + '" y="' + (padTop - 4) + '" width="' + (colW - 4) + '" height="' + (chartH + 8) + '" rx="6" fill="color-mix(in srgb, var(--primary) 14%, transparent)" stroke="var(--primary)" stroke-width="1.5" />';
-          }
-
-          if (m.totalReady === 0) {
-            barsHtml += '<rect x="' + x + '" y="' + (padTop + chartH - 18) + '" width="' + barW + '" height="18" rx="3" fill="color-mix(in srgb, var(--error) 22%, transparent)" stroke="var(--error)" stroke-width="1" />';
-            barsHtml += '<text x="' + (x + barW / 2) + '" y="' + (padTop + chartH - 4) + '" text-anchor="middle" font-size="12" font-weight="700" fill="var(--error)">0</text>';
-          } else {
-            var v1Y = padTop + chartH - v1H;
-            var v2Y = v1Y - v2H;
-            if (v1H > 0) {
-              barsHtml += '<rect x="' + x + '" y="' + v1Y + '" width="' + barW + '" height="' + v1H + '" rx="2" fill="var(--v1)" />';
-            }
-            if (v2H > 0) {
-              barsHtml += '<rect x="' + x + '" y="' + v2Y + '" width="' + barW + '" height="' + v2H + '" rx="2" fill="var(--v2)" />';
-            }
-            barsHtml += '<text x="' + (x + barW / 2) + '" y="' + (padTop + chartH - (v1H + v2H) - 4) + '" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">' + m.totalReady + '</text>';
-          }
-
-          barsHtml += '<text x="' + (x + barW / 2) + '" y="' + (padTop + chartH + 17) + '" text-anchor="middle" font-size="12" font-weight="' + (isSelected ? '700' : '500') + '" fill="' + (isSelected ? 'var(--primary)' : 'var(--muted)') + '">S' + s + '</text>';
-        }
-
-        barsHtml += '<line x1="' + (padLeft - 6) + '" y1="' + (padTop + chartH) + '" x2="' + (width - padRight) + '" y2="' + (padTop + chartH) + '" stroke="var(--border)" stroke-width="1" />';
-        var refY = padTop + chartH - Math.round((state.replicas / maxY) * chartH);
-        barsHtml += '<line x1="' + (padLeft - 6) + '" y1="' + refY + '" x2="' + (width - padRight) + '" y2="' + refY + '" stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" opacity="0.6" />';
-        barsHtml += '<text x="4" y="' + (refY + 4) + '" font-size="12" fill="var(--muted)">' + state.replicas + '</text>';
-
-        return (
-          '<div class="chart-scroll">' +
-            '<svg id="chart-' + panelId + '" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" style="display: block;">' +
-              barsHtml +
-            '</svg>' +
-          '</div>'
-        );
+        activeFlows = [];
       }
 
-      function renderPanel(panelId, strategyType, steps, stepIdx, isCompare) {
-        var step = steps[stepIdx];
-        var m = step.metrics;
-        var title = strategyType === 'rolling' ? 'RollingUpdate 滾動更新' : 'Recreate 重建更新';
-
-        var statusPillClass = 'tint-success';
-        var statusLabel = '服務正常 • ' + m.availabilityPct + '% 可用';
-        if (m.isDowntime) {
-          statusPillClass = 'tint-error';
-          statusLabel = '服務中斷 • 503 Downtime';
-        } else if (m.totalReady < state.replicas) {
-          statusPillClass = 'tint-warning';
-          statusLabel = '降載運行 • ' + m.availabilityPct + '% 可用';
-        }
-
-        var lanesHtml = state.viewMode === 'node'
-          ? renderNodeLanes(panelId, step, isCompare)
-          : renderReplicaSetLanes(panelId, step);
-
-        var stepButtonsHtml = '';
-        for (var i = 0; i < steps.length; i++) {
-          var active = (i === stepIdx);
-          var btnCls = active
-            ? 'step-jump-btn active'
-            : (steps[i].metrics.isDowntime ? 'step-jump-btn tint-error' : 'step-jump-btn');
-          stepButtonsHtml += '<button type="button" data-jump-step="' + i + '" class="' + btnCls + '">S' + i + '</button>';
-        }
-
-        var downtimeBlockHtml = m.isDowntime
-          ? '<div id="downtime-node-' + panelId + '" class="badge tint-error" style="margin-top: 28px;">✕ 503 Service Unavailable（無任何 Ready Endpoint）</div>'
-          : '';
-
-        var borderLeftColor = m.isDowntime ? 'var(--error)' : (step.isFinal ? 'var(--success)' : 'var(--primary)');
-
-        return (
-          '<div id="panel-' + panelId + '" class="surface-inset panel-box">' +
-            '<div class="panel-header">' +
-              '<div style="display: flex; align-items: center; gap: 8px;">' +
-                '<span style="font-weight: 700; font-size: 15px;">' + title + '</span>' +
-                '<code style="font-size: 12px; padding: 2px 8px; border-radius: 6px; background-color: var(--secondary); color: var(--secondary-fg);">步驟 ' + stepIdx + ' / ' + (steps.length - 1) + '</code>' +
-              '</div>' +
-              '<span class="badge ' + statusPillClass + '">' + statusLabel + '</span>' +
-            '</div>' +
-
-            '<div id="canvas-' + panelId + '" class="stage-canvas">' +
-              '<svg id="svg-' + panelId + '" class="traffic-overlay" aria-hidden="true"></svg>' +
-
-              '<div class="stage-layer service-layer">' +
-                '<div id="svc-node-' + panelId + '" class="surface-card service-box">' +
-                  '<div class="muted-xs" style="font-weight: 600;">Client 流量 → <strong style="color: var(--text);">Kubernetes Service</strong></div>' +
-                  '<div style="font-size: 12px; color: var(--primary); margin-top: 2px;"><code>' + (strategyType === 'rolling' ? 'demo-web-app-svc' : 'demo-web-app-recreate-svc') + ' (ClusterIP)</code></div>' +
-                  '<div class="muted-xs" style="margin-top: 2px;">Active Endpoints: <strong style="color: var(--text);"><code>' + m.totalReady + '</code></strong></div>' +
-                '</div>' +
-                downtimeBlockHtml +
-              '</div>' +
-
-              lanesHtml +
-            '</div>' +
-
-            '<div class="metrics-grid">' +
-              '<div class="surface-card metric-pill">' +
-                '<span class="muted-xs">可用 Pod (Ready)</span>' +
-                '<code><strong>' + m.totalReady + ' / ' + state.replicas + '</strong>' + (strategyType === 'rolling' ? ' <span class="muted-xs">(下限 ' + step.minAvailable + ')</span>' : '') + '</code>' +
-              '</div>' +
-              '<div class="surface-card metric-pill">' +
-                '<span class="muted-xs">總計 Pod (Total)</span>' +
-                '<code><strong>' + m.totalPods + '</strong>' + (strategyType === 'rolling' ? ' <span class="muted-xs">(上限 ' + step.maxPods + ')</span>' : ' <span class="muted-xs">(上限 ' + state.replicas + ')</span>') + '</code>' +
-              '</div>' +
-              '<div class="surface-card metric-pill">' +
-                '<span class="muted-xs">Ready 版本分佈</span>' +
-                '<code><strong>v1: ' + m.oldReady + ' | v2: ' + m.newReady + '</strong></code>' +
-              '</div>' +
-            '</div>' +
-
-            '<div class="surface-card narration-box" style="border-left-color:' + borderLeftColor + ';">' +
-              '<div style="font-size: 12px; font-weight: 700;">' + step.title + '</div>' +
-              '<p class="muted-xs">' + step.description + '</p>' +
-            '</div>' +
-
-            '<div class="surface-card timeline-card">' +
-              '<div class="timeline-head">' +
-                '<span style="font-size: 12px; font-weight: 600;">時間軸與可用 Pod 數量變化</span>' +
-                '<div class="step-buttons">' + stepButtonsHtml + '</div>' +
-              '</div>' +
-              renderTimelineChartSvg(steps, stepIdx, panelId) +
-            '</div>' +
-          '</div>'
-        );
-      }
-
-      // =========================================================================
-      // 6. SVG Traffic Routing Animation
-      // =========================================================================
-
-      function stopTrafficAnimation() {
-        if (state.rafId !== null) {
-          cancelAnimationFrame(state.rafId);
-          state.rafId = null;
-        }
-        state.activeFlows = [];
-      }
-
-      function setupTrafficOverlayForPanel(panelId, stepData) {
-        var canvasEl = document.getElementById('canvas-' + panelId);
-        var svgEl = document.getElementById('svg-' + panelId);
-        var svcEl = document.getElementById('svc-node-' + panelId);
-        if (!canvasEl || !svgEl || !svcEl) return;
-
-        svgEl.innerHTML = '';
-        var canvasRect = canvasEl.getBoundingClientRect();
-        var svcRect = svcEl.getBoundingClientRect();
-        var startX = svcRect.left - canvasRect.left + svcRect.width / 2;
-        var startY = svcRect.bottom - canvasRect.top;
-
-        var podEls = canvasEl.querySelectorAll('[data-pod-id]');
+      function drawStageFlows(stage) {
+        stopFlows();
+        elSvg.innerHTML = '';
+        var cRect = elCanvas.getBoundingClientRect();
         var ns = 'http://www.w3.org/2000/svg';
-        var readyCount = 0;
 
-        podEls.forEach(function (podEl) {
-          var status = podEl.getAttribute('data-pod-status');
-          var version = podEl.getAttribute('data-pod-version');
-          var podRect = podEl.getBoundingClientRect();
-          var endX = podRect.left - canvasRect.left + podRect.width / 2;
-          var endY = podRect.top - canvasRect.top;
+        stage.flows.forEach(function (f, idx) {
+          var fromEl = document.getElementById(f[0]);
+          var toEl = document.getElementById(f[1]);
+          if (!fromEl || !toEl) return;
+          var r1 = fromEl.getBoundingClientRect();
+          var r2 = toEl.getBoundingClientRect();
 
-          if (status === 'ready') {
-            readyCount++;
-            var dy = Math.max(24, (endY - startY) * 0.52);
-            var d = 'M ' + startX.toFixed(1) + ' ' + startY.toFixed(1) +
-                    ' C ' + startX.toFixed(1) + ' ' + (startY + dy).toFixed(1) + ', ' +
-                    endX.toFixed(1) + ' ' + (endY - dy).toFixed(1) + ', ' +
-                    endX.toFixed(1) + ' ' + endY.toFixed(1);
-            var colorVar = version === 'v1' ? 'var(--v1)' : 'var(--v2)';
+          var x1 = r1.left - cRect.left + r1.width / 2;
+          var y1 = r1.top - cRect.top + r1.height / 2;
+          var x2 = r2.left - cRect.left + r2.width / 2;
+          var y2 = r2.top - cRect.top + r2.height / 2;
 
-            var pathEl = document.createElementNS(ns, 'path');
-            pathEl.setAttribute('d', d);
-            pathEl.setAttribute('fill', 'none');
-            pathEl.setAttribute('stroke', colorVar);
-            pathEl.setAttribute('stroke-width', '2');
-            pathEl.setAttribute('stroke-opacity', '0.45');
-            svgEl.appendChild(pathEl);
+          var mx = (x1 + x2) / 2;
+          var my = (y1 + y2) / 2 - 18;
+          var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' Q ' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
 
-            for (var pIdx = 0; pIdx < 2; pIdx++) {
-              var dotEl = document.createElementNS(ns, 'circle');
-              dotEl.setAttribute('r', '4');
-              dotEl.setAttribute('fill', colorVar);
-              svgEl.appendChild(dotEl);
-              state.activeFlows.push({
-                pathEl: pathEl,
-                dotEl: dotEl,
-                speed: 0.00072,
-                offset: pIdx * 0.5 + (readyCount * 0.13)
-              });
-            }
-          } else if (status === 'creating') {
-            var dyC = Math.max(24, (endY - startY) * 0.52);
-            var dC = 'M ' + startX.toFixed(1) + ' ' + startY.toFixed(1) +
-                     ' C ' + startX.toFixed(1) + ' ' + (startY + dyC).toFixed(1) + ', ' +
-                     endX.toFixed(1) + ' ' + (endY - dyC).toFixed(1) + ', ' +
-                     endX.toFixed(1) + ' ' + endY.toFixed(1);
-            var waitPath = document.createElementNS(ns, 'path');
-            waitPath.setAttribute('d', dC);
-            waitPath.setAttribute('fill', 'none');
-            waitPath.setAttribute('stroke', 'var(--warning)');
-            waitPath.setAttribute('stroke-width', '1.5');
-            waitPath.setAttribute('stroke-dasharray', '4 4');
-            waitPath.setAttribute('stroke-opacity', '0.55');
-            svgEl.appendChild(waitPath);
-          }
-        });
+          var pathEl = document.createElementNS(ns, 'path');
+          pathEl.setAttribute('d', d);
+          pathEl.setAttribute('fill', 'none');
+          pathEl.setAttribute('stroke', f[2]);
+          pathEl.setAttribute('stroke-width', '2.2');
+          pathEl.setAttribute('stroke-opacity', '0.55');
+          elSvg.appendChild(pathEl);
 
-        if (readyCount === 0 && stepData.metrics.isDowntime) {
-          var downEl = document.getElementById('downtime-node-' + panelId);
-          if (downEl) {
-            var downRect = downEl.getBoundingClientRect();
-            var dropEndY = downRect.top - canvasRect.top;
-            var dDrop = 'M ' + startX.toFixed(1) + ' ' + startY.toFixed(1) + ' L ' + startX.toFixed(1) + ' ' + dropEndY.toFixed(1);
-            var dropPath = document.createElementNS(ns, 'path');
-            dropPath.setAttribute('d', dDrop);
-            dropPath.setAttribute('fill', 'none');
-            dropPath.setAttribute('stroke', 'var(--error)');
-            dropPath.setAttribute('stroke-width', '2');
-            dropPath.setAttribute('stroke-dasharray', '4 3');
-            svgEl.appendChild(dropPath);
-
-            var errDot = document.createElementNS(ns, 'circle');
-            errDot.setAttribute('r', '4.5');
-            errDot.setAttribute('fill', 'var(--error)');
-            svgEl.appendChild(errDot);
-            state.activeFlows.push({
-              pathEl: dropPath,
-              dotEl: errDot,
-              speed: 0.001,
-              offset: 0
+          for (var k = 0; k < 2; k++) {
+            var dot = document.createElementNS(ns, 'circle');
+            dot.setAttribute('r', '4.5');
+            dot.setAttribute('fill', f[2]);
+            elSvg.appendChild(dot);
+            activeFlows.push({
+              pathEl: pathEl,
+              dotEl: dot,
+              speed: 0.00068,
+              offset: k * 0.5 + idx * 0.19
             });
           }
-        }
-      }
+        });
 
-      function startTrafficLoop() {
-        stopTrafficAnimation();
-        if (state.mode === 'rolling') {
-          setupTrafficOverlayForPanel('main', state.rollingSteps[state.currentTick]);
-        } else if (state.mode === 'recreate') {
-          setupTrafficOverlayForPanel('main', state.recreateSteps[state.currentTick]);
-        } else {
-          var rIdx = Math.min(state.currentTick, state.rollingSteps.length - 1);
-          var cIdx = Math.min(state.currentTick, state.recreateSteps.length - 1);
-          setupTrafficOverlayForPanel('rolling', state.rollingSteps[rIdx]);
-          setupTrafficOverlayForPanel('recreate', state.recreateSteps[cIdx]);
-        }
-
-        if (state.activeFlows.length === 0) return;
-
+        if (activeFlows.length === 0) return;
         function tick(ts) {
-          for (var i = 0; i < state.activeFlows.length; i++) {
-            var flow = state.activeFlows[i];
-            var len = flow.pathEl.getTotalLength();
+          for (var i = 0; i < activeFlows.length; i++) {
+            var fl = activeFlows[i];
+            var len = fl.pathEl.getTotalLength();
             if (len <= 0) continue;
-            var progress = ((ts * flow.speed) + flow.offset) % 1;
-            var pt = flow.pathEl.getPointAtLength(progress * len);
-            flow.dotEl.setAttribute('cx', pt.x.toFixed(1));
-            flow.dotEl.setAttribute('cy', pt.y.toFixed(1));
+            var p = ((ts * fl.speed) + fl.offset) % 1;
+            var pt = fl.pathEl.getPointAtLength(p * len);
+            fl.dotEl.setAttribute('cx', pt.x.toFixed(1));
+            fl.dotEl.setAttribute('cy', pt.y.toFixed(1));
           }
-          state.rafId = requestAnimationFrame(tick);
+          rafId = requestAnimationFrame(tick);
         }
-        state.rafId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(tick);
       }
 
-      function renderStageOnly() {
-        stopTrafficAnimation();
-        if (state.mode === 'rolling') {
-          elStage.innerHTML = renderPanel('main', 'rolling', state.rollingSteps, state.currentTick, false);
-        } else if (state.mode === 'recreate') {
-          elStage.innerHTML = renderPanel('main', 'recreate', state.recreateSteps, state.currentTick, false);
-        } else {
-          var rIdx = Math.min(state.currentTick, state.rollingSteps.length - 1);
-          var cIdx = Math.min(state.currentTick, state.recreateSteps.length - 1);
-          elStage.innerHTML =
-            '<div class="compare-grid">' +
-              renderPanel('rolling', 'rolling', state.rollingSteps, rIdx, true) +
-              renderPanel('recreate', 'recreate', state.recreateSteps, cIdx, true) +
-            '</div>';
-        }
-
-        elStage.querySelectorAll('.step-jump-btn').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            stopPlayback();
-            state.currentTick = parseInt(btn.getAttribute('data-jump-step'), 10);
-            renderStageOnly();
-          });
-        });
-
-        var maxTick = getTotalTicks() - 1;
-        elBtnPrev.disabled = state.currentTick <= 0;
-        elBtnNext.disabled = state.currentTick >= maxTick;
-        requestAnimationFrame(startTrafficLoop);
-      }
-
-      // =========================================================================
-      // 7. YAML Viewer & Sync
-      // =========================================================================
-
-      function getYamlText(kind) {
-        var r = state.replicas;
-        var s = state.maxSurge;
-        var u = state.maxUnavailable;
-
-        if (kind === 'rolling') {
-          return (
-            'apiVersion: apps/v1\n' +
-            'kind: Deployment\n' +
-            'metadata:\n' +
-            '  name: demo-web-app\n' +
-            '  labels:\n' +
-            '    app: demo-web-app\n' +
-            'spec:\n' +
-            '  replicas: ' + r + '\n' +
-            '  selector:\n' +
-            '    matchLabels:\n' +
-            '      app: demo-web-app\n' +
-            '  strategy:\n' +
-            '    type: RollingUpdate\n' +
-            '    rollingUpdate:\n' +
-            '      maxSurge: ' + s + '          # 最多可超出 replicas 的 Pod 數\n' +
-            '      maxUnavailable: ' + u + '    # 最多允許不可用的 Pod 數\n' +
-            '  template:\n' +
-            '    metadata:\n' +
-            '      labels:\n' +
-            '        app: demo-web-app\n' +
-            '        version: v1\n' +
-            '    spec:\n' +
-            '      terminationGracePeriodSeconds: 30\n' +
-            '      containers:\n' +
-            '        - name: web\n' +
-            '          image: nginx:1.25-alpine\n' +
-            '          ports:\n' +
-            '            - name: http\n' +
-            '              containerPort: 80\n' +
-            '          readinessProbe:\n' +
-            '            httpGet:\n' +
-            '              path: /\n' +
-            '              port: http\n' +
-            '            initialDelaySeconds: 5\n' +
-            '            periodSeconds: 5\n' +
-            '          lifecycle:\n' +
-            '            preStop:\n' +
-            '              exec:\n' +
-            '                command: ["/bin/sh", "-c", "sleep 5"]'
-          );
-        }
-
-        return (
-          'apiVersion: apps/v1\n' +
-          'kind: Deployment\n' +
-          'metadata:\n' +
-          '  name: demo-web-app-recreate\n' +
-          '  labels:\n' +
-          '    app: demo-web-app-recreate\n' +
-          'spec:\n' +
-          '  replicas: ' + r + '\n' +
-          '  selector:\n' +
-          '    matchLabels:\n' +
-          '      app: demo-web-app-recreate\n' +
-          '  strategy:\n' +
-          '    type: Recreate        # 先全數刪除舊 Pod，再建立新 Pod（不可設 rollingUpdate）\n' +
-          '  template:\n' +
-          '    metadata:\n' +
-          '      labels:\n' +
-          '        app: demo-web-app-recreate\n' +
-          '        version: v1\n' +
-          '    spec:\n' +
-          '      terminationGracePeriodSeconds: 30\n' +
-          '      containers:\n' +
-          '        - name: web\n' +
-          '          image: nginx:1.25-alpine\n' +
-          '          ports:\n' +
-          '            - name: http\n' +
-          '              containerPort: 80\n' +
-          '          readinessProbe:\n' +
-          '            httpGet:\n' +
-          '              path: /\n' +
-          '              port: http\n' +
-          '            initialDelaySeconds: 5\n' +
-          '            periodSeconds: 5'
-        );
-      }
-
-      function renderYamlViewer() {
-        var raw = getYamlText(state.yamlMode);
-        var formatted = raw.split('\n').map(function (line) {
-          var esc = escapeHtml(line);
-          if (
-            line.indexOf('  replicas:') === 0 ||
-            line.indexOf('    type:') === 0 ||
-            line.indexOf('      maxSurge:') === 0 ||
-            line.indexOf('      maxUnavailable:') === 0
-          ) {
-            return '<span class="yaml-highlight">' + esc + '</span>';
-          }
-          return esc;
-        }).join('\n');
-        elYamlOutput.innerHTML = formatted;
-
-        var deployName = state.yamlMode === 'rolling' ? 'demo-web-app' : 'demo-web-app-recreate';
-        var fileName = state.yamlMode === 'rolling' ? 'deployment-rolling-update.yaml' : 'deployment-recreate.yaml';
-        var cmds = [
-          { label: '1. 套用 Deployment', cmd: 'kubectl apply -f ' + fileName },
-          { label: '2. 觸發版本更新 (v2)', cmd: 'kubectl set image deployment/' + deployName + ' web=nginx:1.27-alpine' },
-          { label: '3. 即時查看 Rollout 狀態', cmd: 'kubectl rollout status deployment/' + deployName },
-          { label: '4. 異常時一鍵回滾', cmd: 'kubectl rollout undo deployment/' + deployName }
-        ];
-        elCheatsheet.innerHTML = cmds.map(function (item) {
-          return (
-            '<div class="surface-card" style="padding: 8px 12px;">' +
-              '<div class="muted-xs">' + item.label + '</div>' +
-              '<code style="font-size: 12px; word-break: break-all;">' + escapeHtml(item.cmd) + '</code>' +
-            '</div>'
-          );
+      function renderStage() {
+        var stage = STAGES[activeStageIdx];
+        elStageButtons.innerHTML = STAGES.map(function (st, idx) {
+          var cls = idx === activeStageIdx ? 'btn btn-primary' : 'btn';
+          return '<button type="button" data-idx="' + idx + '" class="' + cls + '">階段 ' + st.id + '</button>';
         }).join('');
-      }
 
-      function syncControlsUi() {
-        elSliderReplicas.value = String(state.replicas);
-        elSliderSurge.value = String(state.maxSurge);
-        elSliderUnavail.value = String(state.maxUnavailable);
-        elValReplicas.textContent = String(state.replicas);
-        elValSurge.textContent = String(state.maxSurge);
-        elValUnavail.textContent = String(state.maxUnavailable);
-
-        var isRecreateOnly = (state.mode === 'recreate');
-        elSliderSurge.disabled = isRecreateOnly;
-        elSliderUnavail.disabled = isRecreateOnly;
-        elBoxSurge.style.opacity = isRecreateOnly ? '0.55' : '1';
-        elBoxUnavail.style.opacity = isRecreateOnly ? '0.55' : '1';
-        elBadgeSurgeNa.classList.toggle('hidden', !isRecreateOnly);
-        elBadgeUnavailNa.classList.toggle('hidden', !isRecreateOnly);
-        elPresetsRow.style.opacity = isRecreateOnly ? '0.45' : '1';
-        elPresetsRow.querySelectorAll('button').forEach(function (b) {
-          b.disabled = isRecreateOnly;
-        });
-      }
-
-      function renderAll() {
-        syncControlsUi();
-        renderStageOnly();
-        renderYamlViewer();
-      }
-
-      // =========================================================================
-      // 8. Event Listeners
-      // =========================================================================
-
-      document.querySelectorAll('.btn-tab').forEach(function (tab) {
-        tab.addEventListener('click', function () {
-          stopPlayback();
-          state.mode = tab.getAttribute('data-mode');
-          document.querySelectorAll('.btn-tab').forEach(function (t) {
-            var selected = (t === tab);
-            t.setAttribute('aria-selected', String(selected));
-            t.classList.toggle('active', selected);
+        elStageButtons.querySelectorAll('button').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            stopTour();
+            activeStageIdx = parseInt(btn.getAttribute('data-idx'), 10);
+            renderStage();
           });
-          if (state.mode === 'recreate') {
-            state.yamlMode = 'recreate';
-            updateYamlTabs();
-          } else if (state.mode === 'rolling') {
-            state.yamlMode = 'rolling';
-            updateYamlTabs();
-          }
-          state.currentTick = 0;
-          renderAll();
         });
-      });
 
-      document.querySelectorAll('.view-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          state.viewMode = btn.getAttribute('data-view');
-          document.querySelectorAll('.view-btn').forEach(function (b) {
-            var active = (b === btn);
-            b.classList.toggle('active', active);
-            b.setAttribute('aria-pressed', String(active));
-          });
-          if (elViewModeDesc) {
-            elViewModeDesc.textContent = state.viewMode === 'node'
-              ? '實體排程視角：依 Worker Node 節點分組，觀察 kube-scheduler 分散排程與 maxSurge 期間的節點 CPU / Memory 資源變化（每 Pod 請求 100m / 128Mi）。'
-              : '邏輯控制視角：依舊版 (v1) 與新版 (v2) ReplicaSet 分組，觀察 Deployment Controller 如何控制副本數擴縮。';
-          }
-          renderStageOnly();
+        document.querySelectorAll('.arch-node').forEach(function (el) {
+          var isAct = stage.activeIds.indexOf(el.id) !== -1;
+          el.classList.toggle('active', isAct);
+          el.classList.toggle('dimmed', !isAct);
         });
-      });
 
-      elBtnPlay.addEventListener('click', function () {
-        if (state.isPlaying) {
-          stopPlayback();
-        } else {
-          startPlayback();
+        elDetailTitle.textContent = stage.title + '（範例：' + stage.manifest + '）';
+        elDetailDesc.textContent = stage.desc;
+        elDetailLink.setAttribute('href', stage.href);
+
+        elBtnPrev.disabled = activeStageIdx <= 0;
+        elBtnNext.disabled = activeStageIdx >= STAGES.length - 1;
+        requestAnimationFrame(function () { drawStageFlows(stage); });
+      }
+
+      function stopTour() {
+        if (tourTimer !== null) {
+          clearInterval(tourTimer);
+          tourTimer = null;
         }
+        elBtnToggle.textContent = '▶ 自動導覽';
+      }
+
+      function startTour() {
+        if (activeStageIdx >= STAGES.length - 1) activeStageIdx = 0;
+        renderStage();
+        elBtnToggle.textContent = '⏸ 暫停導覽';
+        tourTimer = setInterval(function () {
+          if (activeStageIdx < STAGES.length - 1) {
+            activeStageIdx++;
+            renderStage();
+          } else {
+            stopTour();
+          }
+        }, 2200);
+      }
+
+      elBtnToggle.addEventListener('click', function () {
+        if (tourTimer !== null) stopTour();
+        else startTour();
       });
 
       elBtnPrev.addEventListener('click', function () {
-        stopPlayback();
-        if (state.currentTick > 0) {
-          state.currentTick--;
-          renderStageOnly();
+        stopTour();
+        if (activeStageIdx > 0) {
+          activeStageIdx--;
+          renderStage();
         }
       });
 
       elBtnNext.addEventListener('click', function () {
-        stopPlayback();
-        if (state.currentTick < getTotalTicks() - 1) {
-          state.currentTick++;
-          renderStageOnly();
+        stopTour();
+        if (activeStageIdx < STAGES.length - 1) {
+          activeStageIdx++;
+          renderStage();
         }
       });
 
-      elBtnReset.addEventListener('click', function () {
-        stopPlayback();
-        state.currentTick = 0;
-        renderStageOnly();
-      });
-
-      document.querySelectorAll('.speed-btn:not(.yaml-tab)').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          state.speedMs = parseInt(btn.getAttribute('data-speed'), 10);
-          document.querySelectorAll('.speed-btn:not(.yaml-tab)').forEach(function (b) {
-            b.classList.toggle('active', b === btn);
-          });
-          if (state.isPlaying) {
-            startPlayback();
+      document.querySelectorAll('.arch-node').forEach(function (nodeEl) {
+        nodeEl.addEventListener('click', function () {
+          stopTour();
+          var stNum = parseInt(nodeEl.getAttribute('data-stage'), 10);
+          if (!isNaN(stNum) && stNum >= 1 && stNum <= STAGES.length) {
+            activeStageIdx = stNum - 1;
+            renderStage();
           }
         });
       });
 
-      elSliderReplicas.addEventListener('input', function () {
-        stopPlayback();
-        state.replicas = parseInt(elSliderReplicas.value, 10);
-        elValidationNotice.classList.add('hidden');
-        rebuildSteps(true);
-      });
-
-      elSliderSurge.addEventListener('input', function () {
-        stopPlayback();
-        state.maxSurge = parseInt(elSliderSurge.value, 10);
-        if (state.maxSurge === 0 && state.maxUnavailable === 0) {
-          state.maxUnavailable = 1;
-          elValidationNotice.classList.remove('hidden');
-        } else {
-          elValidationNotice.classList.add('hidden');
-        }
-        rebuildSteps(true);
-      });
-
-      elSliderUnavail.addEventListener('input', function () {
-        stopPlayback();
-        state.maxUnavailable = parseInt(elSliderUnavail.value, 10);
-        if (state.maxSurge === 0 && state.maxUnavailable === 0) {
-          state.maxSurge = 1;
-          elValidationNotice.classList.remove('hidden');
-        } else {
-          elValidationNotice.classList.add('hidden');
-        }
-        rebuildSteps(true);
-      });
-
-      document.querySelectorAll('.preset-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          stopPlayback();
-          var parts = btn.getAttribute('data-preset').split(',');
-          state.replicas = parseInt(parts[0], 10);
-          state.maxSurge = parseInt(parts[1], 10);
-          state.maxUnavailable = parseInt(parts[2], 10);
-          elValidationNotice.classList.add('hidden');
-          rebuildSteps(true);
-        });
-      });
-
-      function updateYamlTabs() {
-        document.querySelectorAll('.yaml-tab').forEach(function (tab) {
-          tab.classList.toggle('active', tab.getAttribute('data-yaml') === state.yamlMode);
-        });
-      }
-
-      document.querySelectorAll('.yaml-tab').forEach(function (tab) {
-        tab.addEventListener('click', function () {
-          state.yamlMode = tab.getAttribute('data-yaml');
-          updateYamlTabs();
-          renderYamlViewer();
-        });
-      });
-
-      elBtnCopyYaml.addEventListener('click', function () {
-        var text = getYamlText(state.yamlMode);
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(function () {
-            elBtnCopyYaml.textContent = '已複製！';
-            setTimeout(function () { elBtnCopyYaml.textContent = '複製 YAML'; }, 1800);
-          });
-        } else {
-          var ta = document.createElement('textarea');
-          ta.value = text;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-          elBtnCopyYaml.textContent = '已複製！';
-          setTimeout(function () { elBtnCopyYaml.textContent = '複製 YAML'; }, 1800);
-        }
-      });
-
       window.addEventListener('resize', function () {
-        requestAnimationFrame(startTrafficLoop);
+        requestAnimationFrame(function () { drawStageFlows(STAGES[activeStageIdx]); });
       });
 
-      rebuildSteps(true);
+      window.addEventListener('k8s-themechange', function () {
+        requestAnimationFrame(function () { drawStageFlows(STAGES[activeStageIdx]); });
+      });
+
+      renderCurriculum();
+      renderStage();
     })();
   </script>
 </body>

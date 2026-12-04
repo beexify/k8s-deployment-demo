@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第 1 課：叢集架構與從 0 建立第一個 Pod</title>
+  <meta name="description" content="視覺化演示 kubectl apply 執行後 Control Plane（API Server、etcd、Scheduler）與 Worker Node（kubelet）如何建立 Pod，並對比裸 Pod 與 Deployment 的自癒能力差異。" />
+  <link rel="stylesheet" href="../shared/theme.css" />
+  <style>
+    .cluster-split {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 768px) {
+      .cluster-split {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .comp-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border);
+      background-color: var(--surface);
+      transition: border-color 200ms ease, background-color 200ms ease;
+    }
+
+    .comp-box.active {
+      border-color: var(--primary);
+      background-color: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    }
+
+    .comp-box.success {
+      border-color: var(--success);
+      background-color: color-mix(in srgb, var(--success) 10%, var(--surface));
+    }
+  </style>
+</head>
+<body>
+  <div id="site-nav-mount"></div>
+
+  <div class="container">
+    <header class="site-header">
+      <div>
+        <h1>第 1 課：認識 K8s 叢集與建立第一個 Pod</h1>
+        <p class="subtitle">
+          了解執行 <code class="inline-code">kubectl apply</code> 後 Control Plane 與 Worker Node 幕後發生什麼事，以及為什麼實務上不會單獨使用裸 Pod。
+        </p>
+      </div>
+      <span class="badge tint-primary">manifests/01-namespace-and-pod.yaml</span>
+    </header>
+
+    <main style="display: flex; flex-direction: column; gap: 24px;">
+
+      <!-- Demo 1: kubectl apply Lifecycle Animation -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div>
+            <h2>實驗 1：Pod 誕生動畫（kubectl apply 幕後流程）</h2>
+            <p class="muted-xs" style="margin-top: 2px;">追蹤請求封包從終端機一路到 Worker Node 上容器啟動變為 Running 的每個階段。</p>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <button id="btn-pod-play" type="button" class="btn btn-primary">▶ 播放建立流程</button>
+            <button id="btn-pod-prev" type="button" class="btn">上一步</button>
+            <button id="btn-pod-next" type="button" class="btn">下一步</button>
+            <button id="btn-pod-reset" type="button" class="btn">重置</button>
+          </div>
+        </div>
+
+        <div id="pod-step-strip" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+
+        <div id="lifecycle-canvas" class="surface-inset stage-canvas" style="padding: 16px;">
+          <svg id="lifecycle-svg" class="traffic-overlay" aria-hidden="true"></svg>
+
+          <div class="stage-layer cluster-split">
+            <!-- Control Plane -->
+            <div class="surface-card" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 6px;">
+                <strong style="font-size: 14px;">Control Plane（控制平面）</strong>
+                <span class="muted-xs">決策與狀態儲存</span>
+              </div>
+              <div id="cp-kubectl" class="comp-box">
+                <strong style="font-size: 13px;">1. kubectl CLI</strong>
+                <div class="muted-xs">送出 <code>01-namespace-and-pod.yaml</code> HTTP POST 請求</div>
+              </div>
+              <div id="cp-apiserver" class="comp-box">
+                <strong style="font-size: 13px;">2. kube-apiserver</strong>
+                <div class="muted-xs">驗證身份與 YAML 格式，寫入叢集期望狀態</div>
+              </div>
+              <div id="cp-etcd" class="comp-box">
+                <strong style="font-size: 13px;">3. etcd（分散式資料庫）</strong>
+                <div class="muted-xs">持久化紀錄：Pod <code>demo-standalone-pod</code> 處於 <code>Pending</code></div>
+              </div>
+              <div id="cp-scheduler" class="comp-box">
+                <strong style="font-size: 13px;">4. kube-scheduler</strong>
+                <div class="muted-xs">檢查資源需求 (<code>100m / 128Mi</code>)，指派給最合適節點</div>
+              </div>
+            </div>
+
+            <!-- Worker Nodes -->
+            <div class="surface-card" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 6px;">
+                <strong style="font-size: 14px;">Worker Nodes（工作節點）</strong>
+                <span class="muted-xs">實際運行容器</span>
+              </div>
+
+              <div id="wn-node1" class="comp-box">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="font-size: 13px;"><code>worker-node-1</code> (kubelet + containerd)</strong>
+                  <span id="wn-node1-badge" class="badge" style="background-color: var(--secondary); color: var(--muted);">待命中</span>
+                </div>
+                <div id="wn-pod-slot" style="margin-top: 10px;"></div>
+              </div>
+
+              <div id="wn-node2" class="comp-box">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="font-size: 13px;"><code>worker-node-2</code> (備用節點)</strong>
+                  <span class="badge" style="background-color: var(--secondary); color: var(--muted);">負載較高</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 6px;">目前運行其他背景工作負載，未中選本次排程</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="lifecycle-narration" class="surface-inset" style="padding: 12px 14px; border-left: 4px solid var(--primary);">
+          <strong id="lifecycle-title" style="font-size: 13px;"></strong>
+          <p id="lifecycle-desc" class="muted-xs" style="margin-top: 4px; font-size: 13px;"></p>
+        </div>
+      </section>
+
+      <!-- Demo 2: Bare Pod vs Deployment Self-Healing Experiment -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div>
+            <h2>實驗 2：為什麼不要用「裸 Pod」？自癒能力對比</h2>
+            <p class="muted-xs" style="margin-top: 2px;">同時刪除兩個 Pod，比較沒有 Controller 保護的「裸 Pod」與受「Deployment」保護的 Pod 結果。</p>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <button id="btn-kill-both" type="button" class="btn btn-danger">✕ 模擬同時刪除兩個 Pod</button>
+            <button id="btn-heal-reset" type="button" class="btn">重置實驗</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong>裸 Pod（直接建立 <code>kind: Pod</code>）</strong>
+              <span id="bare-status-pill" class="badge tint-success">運行中 (1/1)</span>
+            </div>
+            <div id="bare-pod-box"></div>
+            <p id="bare-pod-note" class="muted-xs">目前正常運行中，但背後沒有 ReplicaSet 監控它的數量。</p>
+          </div>
+
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong>受管 Pod（由 <code>Deployment / ReplicaSet</code> 建立）</strong>
+              <span id="managed-status-pill" class="badge tint-success">運行中 (1/1)</span>
+            </div>
+            <div id="managed-pod-box"></div>
+            <p id="managed-pod-note" class="muted-xs">Deployment 設定 <code>replicas: 1</code>，Controller 持續監控實際數量。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- YAML Example -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <h2>本課 YAML 範例（Namespace + Pod）</h2>
+            <p class="muted-xs">對應檔案：<code>manifests/01-namespace-and-pod.yaml</code></p>
+          </div>
+          <button id="btn-copy-yaml1" type="button" class="btn">複製 YAML</button>
+        </div>
+        <div class="surface-inset yaml-box">
+          <pre id="yaml-lesson1"></pre>
+        </div>
+      </section>
+
+    </main>
+
+    <div id="lesson-pager-mount"></div>
+
+    <footer class="site-footer">
+      <span>Kubernetes 從無到有佈署互動圖解 • 第 1 課：叢集基礎與 Pod</span>
+      <span>檔案：manifests/01-namespace-and-pod.yaml</span>
+    </footer>
+  </div>
+
+  <script src="../shared/nav.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: '01', basePath: '..' });
+      }
+
+      var LIFECYCLE_STEPS = [
+        {
+          title: '步驟 0：準備套用宣告檔',
+          desc: '開發者準備好宣告 Namespace (demo-shop) 與 Pod (demo-standalone-pod) 的 YAML，準備透過 kubectl 送出。',
+          activeIds: ['cp-kubectl'],
+          nodeBadge: '待命中',
+          podPhase: 'none',
+          flow: null
+        },
+        {
+          title: '步驟 1：API Server 驗證並寫入 etcd',
+          desc: 'kubectl 將請求送至 kube-apiserver；驗證通過後，etcd 寫入一筆狀態為 Pending（尚未分配節點）的 Pod 紀錄。',
+          activeIds: ['cp-kubectl', 'cp-apiserver', 'cp-etcd'],
+          nodeBadge: '等待排程',
+          podPhase: 'pending',
+          flow: ['cp-kubectl', 'cp-etcd']
+        },
+        {
+          title: '步驟 2：Scheduler 挑選合適的 Worker Node',
+          desc: 'kube-scheduler 偵測到未排程的 Pod，評估各節點剩餘 CPU/Memory 後，決定將它綁定 (Bind) 到 worker-node-1。',
+          activeIds: ['cp-apiserver', 'cp-scheduler', 'wn-node1'],
+          nodeBadge: '已指派到此節點',
+          podPhase: 'scheduled',
+          flow: ['cp-scheduler', 'wn-node1']
+        },
+        {
+          title: '步驟 3：kubelet 拉取映像檔並啟動容器 (ContainerCreating)',
+          desc: 'worker-node-1 上的 kubelet 收到指派通知，透過 containerd 拉取 nginx:1.25-alpine 映像檔並配置網路 IP（10.244.1.8）。',
+          activeIds: ['wn-node1'],
+          nodeBadge: '拉取映像檔中',
+          podPhase: 'creating',
+          flow: ['cp-apiserver', 'wn-node1']
+        },
+        {
+          title: '步驟 4：Pod 進入 Running (1/1 Ready)',
+          desc: '容器啟動成功並回報 kube-apiserver，Pod 狀態轉為 Running 並取得 Pod IP，正式可在叢集中運作！',
+          activeIds: ['wn-node1'],
+          nodeBadge: 'Running (1 Pod)',
+          podPhase: 'running',
+          flow: ['wn-node1', 'cp-apiserver']
+        }
+      ];
+
+      var stepIdx = 0;
+      var playTimer = null;
+      var rafId = null;
+      var activeFlowObj = null;
+
+      var elStepStrip = document.getElementById('pod-step-strip');
+      var elCanvas = document.getElementById('lifecycle-canvas');
+      var elSvg = document.getElementById('lifecycle-svg');
+      var elWnBadge = document.getElementById('wn-node1-badge');
+      var elPodSlot = document.getElementById('wn-pod-slot');
+      var elTitle = document.getElementById('lifecycle-title');
+      var elDesc = document.getElementById('lifecycle-desc');
+      var elBtnPlay = document.getElementById('btn-pod-play');
+      var elBtnPrev = document.getElementById('btn-pod-prev');
+      var elBtnNext = document.getElementById('btn-pod-next');
+      var elBtnReset = document.getElementById('btn-pod-reset');
+
+      function stopAnim() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        activeFlowObj = null;
+      }
+
+      function drawFlow(pair) {
+        stopAnim();
+        elSvg.innerHTML = '';
+        if (!pair) return;
+        var fEl = document.getElementById(pair[0]);
+        var tEl = document.getElementById(pair[1]);
+        if (!fEl || !tEl) return;
+
+        var cR = elCanvas.getBoundingClientRect();
+        var r1 = fEl.getBoundingClientRect();
+        var r2 = tEl.getBoundingClientRect();
+        var x1 = r1.left - cR.left + r1.width / 2;
+        var y1 = r1.top - cR.top + r1.height / 2;
+        var x2 = r2.left - cR.left + r2.width / 2;
+        var y2 = r2.top - cR.top + r2.height / 2;
+        var mx = (x1 + x2) / 2;
+        var my = Math.min(y1, y2) - 20;
+        var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' Q ' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+
+        var ns = 'http://www.w3.org/2000/svg';
+        var pathEl = document.createElementNS(ns, 'path');
+        pathEl.setAttribute('d', d);
+        pathEl.setAttribute('fill', 'none');
+        pathEl.setAttribute('stroke', 'var(--primary)');
+        pathEl.setAttribute('stroke-width', '2.5');
+        pathEl.setAttribute('stroke-opacity', '0.6');
+        elSvg.appendChild(pathEl);
+
+        var dot = document.createElementNS(ns, 'circle');
+        dot.setAttribute('r', '5');
+        dot.setAttribute('fill', 'var(--primary)');
+        elSvg.appendChild(dot);
+
+        activeFlowObj = { pathEl: pathEl, dot: dot };
+        function tick(ts) {
+          if (!activeFlowObj) return;
+          var len = activeFlowObj.pathEl.getTotalLength();
+          if (len > 0) {
+            var pt = activeFlowObj.pathEl.getPointAtLength(((ts * 0.0009) % 1) * len);
+            activeFlowObj.dot.setAttribute('cx', pt.x.toFixed(1));
+            activeFlowObj.dot.setAttribute('cy', pt.y.toFixed(1));
+          }
+          rafId = requestAnimationFrame(tick);
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function renderLifecycle() {
+        var st = LIFECYCLE_STEPS[stepIdx];
+        elStepStrip.innerHTML = LIFECYCLE_STEPS.map(function (_, i) {
+          return '<button type="button" data-i="' + i + '" class="btn ' + (i === stepIdx ? 'btn-primary' : '') + '">步驟 ' + i + '</button>';
+        }).join('');
+        elStepStrip.querySelectorAll('button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            stopPlay();
+            stepIdx = parseInt(b.getAttribute('data-i'), 10);
+            renderLifecycle();
+          });
+        });
+
+        ['cp-kubectl', 'cp-apiserver', 'cp-etcd', 'cp-scheduler', 'wn-node1', 'wn-node2'].forEach(function (id) {
+          var el = document.getElementById(id);
+          el.classList.remove('active', 'success');
+          if (st.activeIds.indexOf(id) !== -1) {
+            el.classList.add(st.podPhase === 'running' && id === 'wn-node1' ? 'success' : 'active');
+          }
+        });
+
+        elWnBadge.textContent = st.nodeBadge;
+        if (st.podPhase === 'none') {
+          elPodSlot.innerHTML = '<div class="muted-xs" style="font-style: italic;">尚未建立 Pod</div>';
+        } else if (st.podPhase === 'pending') {
+          elPodSlot.innerHTML = '<div class="pod-card tint-creating pod-creating"><code style="font-size: 12px; font-weight: 700;">demo-standalone-pod</code><div class="muted-xs">Status: Pending（待 Scheduler 分配）</div></div>';
+        } else if (st.podPhase === 'scheduled') {
+          elPodSlot.innerHTML = '<div class="pod-card tint-creating pod-creating"><code style="font-size: 12px; font-weight: 700;">demo-standalone-pod</code><div class="muted-xs">Status: Scheduled → 準備拉取 nginx:1.25-alpine</div></div>';
+        } else if (st.podPhase === 'creating') {
+          elPodSlot.innerHTML = '<div class="pod-card tint-creating pod-creating"><code style="font-size: 12px; font-weight: 700;">demo-standalone-pod</code><div style="font-size: 12px; color: var(--warning);">Status: ContainerCreating</div><div class="probe-bar-track"><div class="probe-bar-fill"></div></div></div>';
+        } else {
+          elPodSlot.innerHTML = '<div class="pod-card tint-v2"><div style="display: flex; justify-content: space-between;"><code style="font-size: 12px; font-weight: 700;">demo-standalone-pod</code><span class="badge tint-success">Running 1/1</span></div><div class="muted-xs" style="margin-top: 4px;">IP: <code>10.244.1.8</code> • Namespace: <code>demo-shop</code></div></div>';
+        }
+
+        elTitle.textContent = st.title;
+        elDesc.textContent = st.desc;
+        elBtnPrev.disabled = stepIdx <= 0;
+        elBtnNext.disabled = stepIdx >= LIFECYCLE_STEPS.length - 1;
+        requestAnimationFrame(function () { drawFlow(st.flow); });
+      }
+
+      function stopPlay() {
+        if (playTimer !== null) {
+          clearInterval(playTimer);
+          playTimer = null;
+        }
+        elBtnPlay.textContent = '▶ 播放建立流程';
+      }
+
+      elBtnPlay.addEventListener('click', function () {
+        if (playTimer !== null) {
+          stopPlay();
+          return;
+        }
+        if (stepIdx >= LIFECYCLE_STEPS.length - 1) stepIdx = 0;
+        renderLifecycle();
+        elBtnPlay.textContent = '⏸ 暫停播放';
+        playTimer = setInterval(function () {
+          if (stepIdx < LIFECYCLE_STEPS.length - 1) {
+            stepIdx++;
+            renderLifecycle();
+          } else {
+            stopPlay();
+          }
+        }, 1500);
+      });
+
+      elBtnPrev.addEventListener('click', function () {
+        stopPlay();
+        if (stepIdx > 0) { stepIdx--; renderLifecycle(); }
+      });
+      elBtnNext.addEventListener('click', function () {
+        stopPlay();
+        if (stepIdx < LIFECYCLE_STEPS.length - 1) { stepIdx++; renderLifecycle(); }
+      });
+      elBtnReset.addEventListener('click', function () {
+        stopPlay();
+        stepIdx = 0;
+        renderLifecycle();
+      });
+
+      // Experiment 2: Bare Pod vs Deployment Pod
+      var healTimers = [];
+      var bareAlive = true;
+      var managedState = 'running'; // 'running' | 'terminating' | 'creating' | 'recreated'
+      var managedGen = 1;
+
+      var elBareBox = document.getElementById('bare-pod-box');
+      var elBarePill = document.getElementById('bare-status-pill');
+      var elBareNote = document.getElementById('bare-pod-note');
+      var elMngBox = document.getElementById('managed-pod-box');
+      var elMngPill = document.getElementById('managed-status-pill');
+      var elMngNote = document.getElementById('managed-pod-note');
+      var elBtnKill = document.getElementById('btn-kill-both');
+      var elBtnHealReset = document.getElementById('btn-heal-reset');
+
+      function renderHealingExperiment() {
+        if (bareAlive) {
+          elBarePill.className = 'badge tint-success';
+          elBarePill.textContent = '運行中 (1/1)';
+          elBareBox.innerHTML = '<div class="pod-card tint-v1"><div style="display:flex;justify-content:space-between;"><code style="font-weight:700;font-size:12px;">demo-standalone-pod</code><span class="badge tint-success">Ready</span></div><div class="muted-xs" style="margin-top:4px;">IP: 10.244.1.8 • 無 Controller</div></div>';
+          elBareNote.textContent = '目前正常運行中，但背後沒有 ReplicaSet 監控它的數量。';
+        } else {
+          elBarePill.className = 'badge tint-error';
+          elBarePill.textContent = '永久消失 (0/1)';
+          elBareBox.innerHTML = '<div class="pod-card tint-error" style="text-align:center;">✕ Pod 已被刪除，叢集中不再存在！</div>';
+          elBareNote.textContent = '裸 Pod 沒有 ReplicaSet 監看，刪除或節點故障後不會自動補建，服務直接中斷。';
+        }
+
+        if (managedState === 'running' || managedState === 'recreated') {
+          var suffix = managedGen === 1 ? 'a1b2c' : 'x9k4m';
+          var ip = managedGen === 1 ? '10.244.1.9' : '10.244.2.15';
+          elMngPill.className = 'badge tint-success';
+          elMngPill.textContent = managedGen === 1 ? '運行中 (1/1)' : '已自動自癒 (1/1)';
+          elMngBox.innerHTML = '<div class="pod-card tint-v2"><div style="display:flex;justify-content:space-between;"><code style="font-weight:700;font-size:12px;">demo-web-' + suffix + '</code><span class="badge tint-success">Ready</span></div><div class="muted-xs" style="margin-top:4px;">IP: ' + ip + ' • ReplicaSet 保護中</div></div>';
+          elMngNote.textContent = managedGen === 1
+            ? 'Deployment 設定 replicas: 1，Controller 持續監控實際數量。'
+            : 'ReplicaSet 偵測到副本 0 < 1，立即跨節點補建出新 Pod (demo-web-' + suffix + ')！';
+        } else if (managedState === 'terminating') {
+          elMngPill.className = 'badge tint-error';
+          elMngPill.textContent = '刪除中 (0/1)';
+          elMngBox.innerHTML = '<div class="pod-card tint-terminating pod-terminating"><code style="font-weight:700;font-size:12px;">demo-web-a1b2c</code><div style="font-size:12px;color:var(--error);">Terminating... Controller 偵測副本不足！</div></div>';
+          elMngNote.textContent = 'ReplicaSet Controller 偵測到可用副本低於期望值 1，立刻觸發補建流程。';
+        } else {
+          elMngPill.className = 'badge tint-warning';
+          elMngPill.textContent = '自動補建中 (0/1)';
+          elMngBox.innerHTML = '<div class="pod-card tint-creating pod-creating"><code style="font-weight:700;font-size:12px;">demo-web-x9k4m</code><div style="font-size:12px;color:var(--warning);">ContainerCreating...</div><div class="probe-bar-track"><div class="probe-bar-fill"></div></div></div>';
+          elMngNote.textContent = '新 Pod 正在 worker-node-2 上啟動並執行健康檢查...';
+        }
+      }
+
+      function clearHealTimers() {
+        while (healTimers.length) clearTimeout(healTimers.pop());
+      }
+
+      elBtnKill.addEventListener('click', function () {
+        clearHealTimers();
+        bareAlive = false;
+        managedState = 'terminating';
+        elBtnKill.disabled = true;
+        renderHealingExperiment();
+
+        healTimers.push(setTimeout(function () {
+          managedState = 'creating';
+          renderHealingExperiment();
+        }, 900));
+
+        healTimers.push(setTimeout(function () {
+          managedGen = 2;
+          managedState = 'recreated';
+          renderHealingExperiment();
+        }, 2100));
+      });
+
+      elBtnHealReset.addEventListener('click', function () {
+        clearHealTimers();
+        bareAlive = true;
+        managedGen = 1;
+        managedState = 'running';
+        elBtnKill.disabled = false;
+        renderHealingExperiment();
+      });
+
+      var YAML_1 =
+        'apiVersion: v1\n' +
+        'kind: Namespace\n' +
+        'metadata:\n' +
+        '  name: demo-shop\n' +
+        '---\n' +
+        'apiVersion: v1\n' +
+        'kind: Pod\n' +
+        'metadata:\n' +
+        '  name: demo-standalone-pod\n' +
+        '  namespace: demo-shop\n' +
+        '  labels:\n' +
+        '    app: demo-shop-web\n' +
+        'spec:\n' +
+        '  restartPolicy: Always\n' +
+        '  containers:\n' +
+        '    - name: web\n' +
+        '      image: nginx:1.25-alpine\n' +
+        '      ports:\n' +
+        '        - name: http\n' +
+        '          containerPort: 80\n' +
+        '      resources:\n' +
+        '        requests:\n' +
+        '          cpu: "100m"\n' +
+        '          memory: "128Mi"';
+
+      document.getElementById('yaml-lesson1').textContent = YAML_1;
+      if (window.K8sSite) {
+        window.K8sSite.bindCopyButton(document.getElementById('btn-copy-yaml1'), function () { return YAML_1; });
+      }
+
+      window.addEventListener('resize', function () {
+        requestAnimationFrame(function () { drawFlow(LIFECYCLE_STEPS[stepIdx].flow); });
+      });
+      window.addEventListener('k8s-themechange', function () {
+        requestAnimationFrame(function () { drawFlow(LIFECYCLE_STEPS[stepIdx].flow); });
+      });
+
+      renderLifecycle();
+      renderHealingExperiment();
+    })();
+  </script>
+</body>
+</html>

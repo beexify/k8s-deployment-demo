@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第 4 課：Kubernetes Service 導流與 EndpointSlice</title>
+  <meta name="description" content="視覺化比較 ClusterIP、NodePort 與 LoadBalancer 流量路徑，並互動模擬 Pod 崩潰換 IP 時 EndpointSlice 如何無感自動更新。" />
+  <link rel="stylesheet" href="../shared/theme.css" />
+  <style>
+    .svc-flow-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .ep-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 768px) {
+      .ep-grid {
+        grid-template-columns: 1.2fr 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="site-nav-mount"></div>
+
+  <div class="container">
+    <header class="site-header">
+      <div>
+        <h1>第 4 課：Service 導流與負載平衡機制</h1>
+        <p class="subtitle">
+          Pod IP 是短暫且會隨時改變的。<code class="inline-code">Service</code> 透過 Label Selector 與 <code class="inline-code">EndpointSlice</code> 自動維護就緒清單，提供永不變動的 DNS 名稱與虛擬 IP。
+        </p>
+      </div>
+      <span class="badge tint-primary">manifests/04-services.yaml</span>
+    </header>
+
+    <main style="display: flex; flex-direction: column; gap: 24px;">
+
+      <!-- Demo 1: ClusterIP vs NodePort vs LoadBalancer -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div>
+            <h2>實驗 1：三種 Service 類型的流量路徑動畫</h2>
+            <p class="muted-xs" style="margin-top: 2px;">切換不同 Service 類型，觀察封包如何進入叢集並由 kube-proxy 轉發至後端 Pod。</p>
+          </div>
+          <div class="tablist">
+            <button type="button" data-svctype="ClusterIP" class="btn btn-tab active svc-type-btn">ClusterIP（預設內部）</button>
+            <button type="button" data-svctype="NodePort" class="btn btn-tab svc-type-btn">NodePort（節點埠）</button>
+            <button type="button" data-svctype="LoadBalancer" class="btn btn-tab svc-type-btn">LoadBalancer（雲端負載平衡）</button>
+          </div>
+        </div>
+
+        <div id="svc-type-canvas" class="surface-inset stage-canvas" style="padding: 18px;">
+          <svg id="svc-type-svg" class="traffic-overlay" aria-hidden="true"></svg>
+          <div class="stage-layer svc-flow-col">
+            <div id="svc-caller-node" class="surface-card" style="padding: 10px 16px; text-align: center; max-width: 340px; width: 100%;">
+              <strong id="svc-caller-title" style="font-size: 13px;"></strong>
+              <div id="svc-caller-sub" class="muted-xs" style="margin-top: 2px;"></div>
+            </div>
+
+            <div id="svc-hop-node" class="surface-card" style="padding: 10px 16px; text-align: center; max-width: 380px; width: 100%;">
+              <strong id="svc-hop-title" style="font-size: 13px;"></strong>
+              <div id="svc-hop-sub" class="muted-xs" style="margin-top: 2px;"></div>
+            </div>
+
+            <div class="grid-3" style="width: 100%;">
+              <div id="svc-pod-1" class="pod-card tint-v1" style="background-color: var(--surface);">
+                <code style="font-weight: 700; font-size: 12px;">demo-web-1</code>
+                <div class="muted-xs" style="margin-top: 4px;">worker-node-1 • <code>10.244.1.5</code></div>
+              </div>
+              <div id="svc-pod-2" class="pod-card tint-v1" style="background-color: var(--surface);">
+                <code style="font-weight: 700; font-size: 12px;">demo-web-2</code>
+                <div class="muted-xs" style="margin-top: 4px;">worker-node-2 • <code>10.244.2.7</code></div>
+              </div>
+              <div id="svc-pod-3" class="pod-card tint-v1" style="background-color: var(--surface);">
+                <code style="font-weight: 700; font-size: 12px;">demo-web-3</code>
+                <div class="muted-xs" style="margin-top: 4px;">worker-node-3 • <code>10.244.3.4</code></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="svc-type-explain" class="surface-inset" style="padding: 12px 14px; border-left: 4px solid var(--primary); font-size: 13px;"></div>
+      </section>
+
+      <!-- Demo 2: Pod IP Change & EndpointSlice Auto-Update -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div>
+            <h2>實驗 2：Pod 崩潰換 IP 與 EndpointSlice 自動更新</h2>
+            <p class="muted-xs" style="margin-top: 2px;">模擬其中一個 Pod 重建取得全新 IP，觀察 Service 如何無縫更新導流清單。</p>
+          </div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button id="btn-crash-ep" type="button" class="btn btn-danger">⚡ 模擬 demo-web-2 崩潰換 IP</button>
+            <button id="btn-reset-ep" type="button" class="btn">重置</button>
+          </div>
+        </div>
+
+        <div class="ep-grid">
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong>Service: <code>shop-web-clusterip</code> (10.96.45.12)</strong>
+              <span id="ep-ready-count" class="badge tint-success">3 Active Endpoints</span>
+            </div>
+            <div id="ep-pods-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+          </div>
+
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <strong>即時 EndpointSlice 清單</strong>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Pod IP</th>
+                    <th>狀態</th>
+                    <th>是否導流</th>
+                  </tr>
+                </thead>
+                <tbody id="ep-table-body"></tbody>
+              </table>
+            </div>
+            <p id="ep-note" class="muted-xs"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison Table -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <h2>Service 類型比較與何時需要 Gateway API？</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Service 類型</th>
+                <th>可從叢集外部存取？</th>
+                <th>運作層級</th>
+                <th>典型用途</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>ClusterIP</code></td>
+                <td>否（僅限叢集內部）</td>
+                <td>L4 (TCP/UDP)</td>
+                <td>微服務內部彼此透過 DNS 呼叫（配合 Gateway API 最常見）</td>
+              </tr>
+              <tr>
+                <td><code>NodePort</code></td>
+                <td>是（<code>&lt;NodeIP&gt;:30000-32767</code>）</td>
+                <td>L4</td>
+                <td>測試環境、無雲端 LB 的地端叢集直接暴露埠號</td>
+              </tr>
+              <tr>
+                <td><code>LoadBalancer</code></td>
+                <td>是（專屬外部 Public IP）</td>
+                <td>L4</td>
+                <td>單一對外服務或作為 Gateway 控制器背後的雲端負載平衡器入口</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted-xs" style="font-size: 13px;">
+          注意：傳統 Service 只看得到 L4 IP 與埠號，無法根據 HTTP 網域 (<code>Host</code>)、網址路徑 (<code>/api</code>) 或權重 (Canary) 做智慧分流 — 這就是第 5 課 <strong>Gateway API</strong> 的登場時機！
+        </p>
+      </section>
+
+      <!-- YAML Example -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <h2>本課 YAML 範例（三種 Service）</h2>
+            <p class="muted-xs">對應檔案：<code>manifests/04-services.yaml</code></p>
+          </div>
+          <button id="btn-copy-yaml4" type="button" class="btn">複製 YAML</button>
+        </div>
+        <div class="surface-inset yaml-box">
+          <pre id="yaml-lesson4"></pre>
+        </div>
+      </section>
+
+    </main>
+
+    <div id="lesson-pager-mount"></div>
+
+    <footer class="site-footer">
+      <span>Kubernetes 從無到有佈署互動圖解 • 第 4 課：Service 導流</span>
+      <span>檔案：manifests/04-services.yaml</span>
+    </footer>
+  </div>
+
+  <script src="../shared/nav.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: '04', basePath: '..' });
+      }
+
+      // Demo 1: Service Type Routing
+      var svcType = 'ClusterIP';
+      var rafId = null;
+      var flows = [];
+
+      var SVC_CONFIG = {
+        ClusterIP: {
+          callerTitle: '叢集內部另一個 Pod (Frontend / Checkout)',
+          callerSub: '呼叫 DNS: http://shop-web-clusterip.demo-shop.svc.cluster.local',
+          hopTitle: 'Service ClusterIP (10.96.45.12:80) + kube-proxy',
+          hopSub: '透過 iptables / IPVS 規則將請求平均分配到 3 個後端 Pod',
+          explain: 'ClusterIP 是最安全且最常用的類型：僅在叢集內部可達，外部無法直接連線，最適合搭配第 5 課的 Gateway API 對外曝光。',
+          color: 'var(--v1)'
+        },
+        NodePort: {
+          callerTitle: '外部客戶端 / 地端測試機',
+          callerSub: '連線至任一節點 http://<Node-IP>:30080',
+          hopTitle: 'Worker Node :30080 → Service kube-proxy 跨節點轉發',
+          hopSub: '即使連到 Node-1，kube-proxy 仍可跨節點轉送到 Node-2 / Node-3 的 Pod',
+          explain: 'NodePort 會在「每台」Worker Node 上開啟 30000–32767 之間的固定埠號，通常用於測試或作為 LoadBalancer 的底層轉發埠。',
+          color: 'var(--warning)'
+        },
+        LoadBalancer: {
+          callerTitle: '網際網路使用者',
+          callerSub: '連線至雲端核發之公開 IP: 203.0.113.50:80',
+          hopTitle: 'Cloud LoadBalancer → NodePort → kube-proxy → Pods',
+          hopSub: '雲端供應商自動建立外部 LB 並健康檢查各節點後端',
+          explain: 'LoadBalancer 會請求雲端供應商配置一個獨立的對外 IP；實務上為了節省大量雲端 LB 費用，通常只在 Gateway 上使用 1 個 LoadBalancer 來統一代理多個微服務。',
+          color: 'var(--v2)'
+        }
+      };
+
+      function stopSvcFlows() {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+        flows = [];
+      }
+
+      function renderSvcType() {
+        var cfg = SVC_CONFIG[svcType];
+        document.getElementById('svc-caller-title').textContent = cfg.callerTitle;
+        document.getElementById('svc-caller-sub').textContent = cfg.callerSub;
+        document.getElementById('svc-hop-title').textContent = cfg.hopTitle;
+        document.getElementById('svc-hop-sub').textContent = cfg.hopSub;
+        document.getElementById('svc-type-explain').textContent = cfg.explain;
+
+        requestAnimationFrame(function () {
+          stopSvcFlows();
+          var canvas = document.getElementById('svc-type-canvas');
+          var svg = document.getElementById('svc-type-svg');
+          svg.innerHTML = '';
+          var cR = canvas.getBoundingClientRect();
+          var callerR = document.getElementById('svc-caller-node').getBoundingClientRect();
+          var hopR = document.getElementById('svc-hop-node').getBoundingClientRect();
+          var ns = 'http://www.w3.org/2000/svg';
+
+          function addPath(x1, y1, x2, y2, color, offset) {
+            var dy = Math.max(18, (y2 - y1) * 0.5);
+            var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' C ' + x1.toFixed(1) + ' ' + (y1 + dy).toFixed(1) + ', ' + x2.toFixed(1) + ' ' + (y2 - dy).toFixed(1) + ', ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+            var p = document.createElementNS(ns, 'path');
+            p.setAttribute('d', d);
+            p.setAttribute('fill', 'none');
+            p.setAttribute('stroke', color);
+            p.setAttribute('stroke-width', '2');
+            p.setAttribute('stroke-opacity', '0.5');
+            svg.appendChild(p);
+
+            var dot = document.createElementNS(ns, 'circle');
+            dot.setAttribute('r', '4');
+            dot.setAttribute('fill', color);
+            svg.appendChild(dot);
+            flows.push({ path: p, dot: dot, offset: offset });
+          }
+
+          addPath(
+            callerR.left - cR.left + callerR.width / 2,
+            callerR.bottom - cR.top,
+            hopR.left - cR.left + hopR.width / 2,
+            hopR.top - cR.top,
+            cfg.color,
+            0
+          );
+
+          ['svc-pod-1', 'svc-pod-2', 'svc-pod-3'].forEach(function (pid, idx) {
+            var pR = document.getElementById(pid).getBoundingClientRect();
+            addPath(
+              hopR.left - cR.left + hopR.width / 2,
+              hopR.bottom - cR.top,
+              pR.left - cR.left + pR.width / 2,
+              pR.top - cR.top,
+              cfg.color,
+              0.25 + idx * 0.25
+            );
+          });
+
+          function tick(ts) {
+            for (var i = 0; i < flows.length; i++) {
+              var fl = flows[i];
+              var len = fl.path.getTotalLength();
+              if (len > 0) {
+                var pt = fl.path.getPointAtLength((((ts * 0.00085) + fl.offset) % 1) * len);
+                fl.dot.setAttribute('cx', pt.x.toFixed(1));
+                fl.dot.setAttribute('cy', pt.y.toFixed(1));
+              }
+            }
+            rafId = requestAnimationFrame(tick);
+          }
+          rafId = requestAnimationFrame(tick);
+        });
+      }
+
+      document.querySelectorAll('.svc-type-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          svcType = btn.getAttribute('data-svctype');
+          document.querySelectorAll('.svc-type-btn').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          renderSvcType();
+        });
+      });
+
+      // Demo 2: EndpointSlice Simulation
+      var epTimers = [];
+      var epPods = [];
+
+      function resetEndpoints() {
+        while (epTimers.length) clearTimeout(epTimers.pop());
+        epPods = [
+          { name: 'demo-web-1', ip: '10.244.1.5', status: 'Ready', active: true },
+          { name: 'demo-web-2', ip: '10.244.2.7', status: 'Ready', active: true },
+          { name: 'demo-web-3', ip: '10.244.3.4', status: 'Ready', active: true }
+        ];
+        document.getElementById('ep-note').textContent = '目前所有 3 個 Pod 皆在 EndpointSlice 中，Service 平均分配請求。';
+        document.getElementById('btn-crash-ep').disabled = false;
+        renderEndpoints();
+      }
+
+      function renderEndpoints() {
+        var readyCount = epPods.filter(function (p) { return p.active; }).length;
+        var elCount = document.getElementById('ep-ready-count');
+        elCount.textContent = readyCount + ' Active Endpoints';
+        elCount.className = 'badge ' + (readyCount === 3 ? 'tint-success' : 'tint-warning');
+
+        document.getElementById('ep-pods-list').innerHTML = epPods.map(function (p) {
+          var cls = p.status === 'Ready' ? 'tint-v2' : (p.status === 'Creating' ? 'tint-creating pod-creating' : 'tint-terminating pod-terminating');
+          return (
+            '<div class="pod-card ' + cls + '" style="background-color: var(--surface);">' +
+              '<div style="display: flex; justify-content: space-between; align-items: center;">' +
+                '<code style="font-weight: 700; font-size: 12px;">' + p.name + '</code>' +
+                '<span class="badge ' + (p.active ? 'tint-success' : 'tint-error') + '">' + p.status + '</span>' +
+              '</div>' +
+              '<div class="muted-xs" style="margin-top: 4px;">Pod IP: <code>' + p.ip + '</code></div>' +
+            '</div>'
+          );
+        }).join('');
+
+        document.getElementById('ep-table-body').innerHTML = epPods.map(function (p) {
+          return (
+            '<tr>' +
+              '<td><code>' + p.ip + '</code></td>' +
+              '<td>' + p.status + '</td>' +
+              '<td>' + (p.active ? '<strong style="color: var(--success);">✓ 導流中</strong>' : '<strong style="color: var(--error);">✕ 已移出</strong>') + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+      }
+
+      document.getElementById('btn-crash-ep').addEventListener('click', function () {
+        document.getElementById('btn-crash-ep').disabled = true;
+        epPods[1].status = 'Terminating';
+        epPods[1].active = false;
+        document.getElementById('ep-note').textContent = '10.244.2.7 進入 Terminating，EndpointSlice 立刻將它移出導流名單，其餘 2 個 Pod 繼續服務不中斷！';
+        renderEndpoints();
+
+        epTimers.push(setTimeout(function () {
+          epPods.splice(1, 1, { name: 'demo-web-2-new', ip: '10.244.1.14', status: 'Creating', active: false });
+          document.getElementById('ep-note').textContent = 'ReplicaSet 補建新 Pod (10.244.1.14)，等待 readinessProbe 通過才加入 EndpointSlice。';
+          renderEndpoints();
+        }, 1000));
+
+        epTimers.push(setTimeout(function () {
+          epPods[1].status = 'Ready';
+          epPods[1].active = true;
+          document.getElementById('ep-note').textContent = '新 Pod IP (10.244.1.14) 已通過檢查並註冊進 EndpointSlice！呼叫 Service DNS 的用戶完全無感。';
+          renderEndpoints();
+        }, 2200));
+      });
+
+      document.getElementById('btn-reset-ep').addEventListener('click', resetEndpoints);
+
+      var YAML_4 =
+        'apiVersion: v1\n' +
+        'kind: Service\n' +
+        'metadata:\n' +
+        '  name: shop-web-clusterip\n' +
+        '  namespace: demo-shop\n' +
+        'spec:\n' +
+        '  type: ClusterIP          # 可切換為 NodePort 或 LoadBalancer\n' +
+        '  selector:\n' +
+        '    app: demo-web-app\n' +
+        '  ports:\n' +
+        '    - name: http\n' +
+        '      protocol: TCP\n' +
+        '      port: 80\n' +
+        '      targetPort: 80';
+
+      document.getElementById('yaml-lesson4').textContent = YAML_4;
+      if (window.K8sSite) {
+        window.K8sSite.bindCopyButton(document.getElementById('btn-copy-yaml4'), function () { return YAML_4; });
+      }
+
+      window.addEventListener('resize', renderSvcType);
+      window.addEventListener('k8s-themechange', renderSvcType);
+
+      renderSvcType();
+      resetEndpoints();
+    })();
+  </script>
+</body>
+</html>

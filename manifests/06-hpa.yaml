@@ -1,0 +1,50 @@
+# ==============================================================================
+# 第 6 課範例：HorizontalPodAutoscaler (autoscaling/v2) 自動水平擴縮
+# ==============================================================================
+# 說明：
+#   依 Pod 平均 CPU 使用率自動調整 Deployment 的副本數：
+#   - 擴展 (Scale Out)：當平均 CPU > 60% 時快速增加副本（最多 8 個）
+#   - 縮小 (Scale In)：當平均 CPU < 60% 時等待冷卻視窗 (stabilizationWindowSeconds: 60)
+#     確認負載穩定下降後，再逐步回收多餘副本（最少保留 2 個），避免頻繁震盪。
+#
+# 前置條件：叢集需已安裝 metrics-server，且目標 Pod 必須設定 resources.requests.cpu
+# 常用指令：
+#   kubectl apply -f 06-hpa.yaml
+#   kubectl get hpa -w
+# ==============================================================================
+
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: demo-web-app-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: demo-web-app
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          # 目標平均 CPU 使用率（相對於 Pod 的 resources.requests.cpu）
+          averageUtilization: 60
+  behavior:
+    scaleUp:
+      # 擴展反應快：無需長時間冷卻即可增加副本應對流量高峰
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 15
+    scaleDown:
+      # 縮小較謹慎：等待 60 秒內所有採樣都低於門檻，才逐步縮減副本
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30

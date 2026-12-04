@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第 7 課：從 0 到上線完整佈署實戰沙盒</title>
+  <meta name="description" content="將 Namespace、ConfigMap、Secret、Deployment、Service、Gateway API 與 HPA 全部串聯，從空白叢集一步步佈署至外部可連線，並現場演練 Day-2 滾動更新、擴容與故障修復。" />
+  <link rel="stylesheet" href="../shared/theme.css" />
+  <style>
+    .sandbox-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+    }
+
+    @media (min-width: 900px) {
+      .sandbox-grid {
+        grid-template-columns: 1.35fr 1fr;
+      }
+    }
+
+    .layer-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1.5px dashed var(--border);
+      background-color: var(--surface);
+      opacity: 0.48;
+      transition: all 240ms ease;
+    }
+
+    .layer-box.built {
+      border-style: solid;
+      border-color: var(--primary);
+      opacity: 1;
+    }
+
+    .layer-box.live {
+      border-style: solid;
+      border-color: var(--success);
+      background-color: color-mix(in srgb, var(--success) 8%, var(--surface));
+      opacity: 1;
+    }
+
+    .terminal-box {
+      background-color: var(--inset);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.65;
+      min-height: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="site-nav-mount"></div>
+
+  <div class="container">
+    <header class="site-header">
+      <div>
+        <h1>第 7 課：從 0 到上線完整佈署實戰沙盒</h1>
+        <p class="subtitle">
+          把前 6 課學過的所有 Kubernetes 物件按正確順序逐一佈署進空白叢集，直到外部使用者成功透過 <code class="inline-code">Gateway API</code> 訪問線上服務，並現場操作 Day-2 維運演練。
+        </p>
+      </div>
+      <span class="badge tint-success">End-to-End 端到端實戰</span>
+    </header>
+
+    <main style="display: flex; flex-direction: column; gap: 24px;">
+
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
+        <div class="controls-row">
+          <div>
+            <h2>互動佈署流水線（Step 0 → Step 7）</h2>
+            <p class="muted-xs" style="margin-top: 2px;">點擊「執行下一步佈署」或「自動完成佈署」，觀察空白叢集一步步成長為完整上線架構。</p>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <button id="btn-e2e-auto" type="button" class="btn btn-primary">▶ 自動完成佈署</button>
+            <button id="btn-e2e-prev" type="button" class="btn">退回一步</button>
+            <button id="btn-e2e-next" type="button" class="btn">執行下一步</button>
+            <button id="btn-e2e-reset" type="button" class="btn">清空叢集重置</button>
+          </div>
+        </div>
+
+        <div id="e2e-step-strip" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+
+        <div class="sandbox-grid">
+          <!-- Visual Cluster Construction -->
+          <div id="e2e-canvas" class="surface-inset stage-canvas" style="padding: 16px;">
+            <svg id="e2e-svg" class="traffic-overlay" aria-hidden="true"></svg>
+            <div class="stage-layer" style="display: flex; flex-direction: column; gap: 12px;">
+              <div id="lbox-gw" class="layer-box">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="font-size: 13px;">5. 外部入口：Gateway + HTTPRoute</strong>
+                  <span id="tag-gw" class="badge" style="background-color: var(--secondary); color: var(--muted);">未建立</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;"><code>https://shop.example.com</code> → 導向後端 Service</div>
+              </div>
+
+              <div id="lbox-svc" class="layer-box">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="font-size: 13px;">4. 內部導流：Service (ClusterIP)</strong>
+                  <span id="tag-svc" class="badge" style="background-color: var(--secondary); color: var(--muted);">未建立</span>
+                </div>
+                <div class="muted-xs" style="margin-top: 4px;"><code>shop-web-clusterip</code> • 追蹤 Ready Pod IP</div>
+              </div>
+
+              <div class="grid-2">
+                <div id="lbox-deploy" class="layer-box">
+                  <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong style="font-size: 13px;">3. Deployment &amp; Pods</strong>
+                    <span id="tag-deploy" class="badge" style="background-color: var(--secondary); color: var(--muted);">0 Pod</span>
+                  </div>
+                  <div id="e2e-pods-preview" class="muted-xs" style="margin-top: 6px;">等待建立副本...</div>
+                </div>
+
+                <div style="display: flex; flex-direction: column; gap: 10px;">
+                  <div id="lbox-ns" class="layer-box">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                      <strong style="font-size: 12px;">1. Namespace (<code>demo-shop</code>)</strong>
+                      <span id="tag-ns" class="badge" style="background-color: var(--secondary); color: var(--muted);">未建立</span>
+                    </div>
+                  </div>
+                  <div id="lbox-cfg" class="layer-box">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                      <strong style="font-size: 12px;">2. ConfigMap &amp; Secret</strong>
+                      <span id="tag-cfg" class="badge" style="background-color: var(--secondary); color: var(--muted);">未建立</span>
+                    </div>
+                  </div>
+                  <div id="lbox-hpa" class="layer-box">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                      <strong style="font-size: 12px;">6. HPA (2~6 副本自動擴縮)</strong>
+                      <span id="tag-hpa" class="badge" style="background-color: var(--secondary); color: var(--muted);">未建立</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Terminal Output + Day-2 Operations -->
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <div class="terminal-box">
+              <div style="display: flex; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: 6px;">
+                <strong id="e2e-term-title">終端機輸出模擬</strong>
+                <span class="muted-xs">kubectl CLI</span>
+              </div>
+              <div id="e2e-term-cmd" style="color: var(--primary); font-weight: 700;"></div>
+              <pre id="e2e-term-out" style="white-space: pre-wrap; color: var(--code-text);"></pre>
+              <p id="e2e-step-explain" class="muted-xs" style="margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border);"></p>
+            </div>
+
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+              <strong style="font-size: 12px;">Day-2 上線後實戰演練（佈署完成後可現場測試）</strong>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                <button id="btn-ops-rollout" type="button" class="btn">演練 v1 → v2 滾動更新</button>
+                <button id="btn-ops-hpa" type="button" class="btn">演練流量高峰觸發 HPA (+2 Pod)</button>
+                <button id="btn-ops-heal" type="button" class="btn">演練 Pod 故障自動修復</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Full Apply Command Cheatsheet -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <h2>完整從 0 到上線指令清單（依序套用 manifests/）</h2>
+            <p class="muted-xs">對應專案目錄：<code>manifests/</code></p>
+          </div>
+          <button id="btn-copy-e2e" type="button" class="btn">複製全部指令</button>
+        </div>
+        <div class="surface-inset yaml-box">
+          <pre id="e2e-commands-pre"></pre>
+        </div>
+      </section>
+
+    </main>
+
+    <div id="lesson-pager-mount"></div>
+
+    <footer class="site-footer">
+      <span>Kubernetes 從無到有佈署互動圖解 • 第 7 課：從 0 到上線完整演練</span>
+      <span>祝你順利掌握 Kubernetes！</span>
+    </footer>
+  </div>
+
+  <script src="../shared/nav.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: '07', basePath: '..' });
+      }
+
+      var E2E_STEPS = [
+        {
+          title: '步驟 0：空白叢集',
+          cmd: '$ kubectl get all -n demo-shop',
+          out: 'No resources found in demo-shop namespace.',
+          explain: '叢集目前尚未建立任何業務資源，接下來依序建立隔離空間、設定、運算副本、內部 Service、外部 Gateway 與自動擴縮規則。',
+          ns: false, cfg: false, deploy: false, svc: false, gw: false, hpa: false, traffic: false,
+          podsHtml: '尚未建立 Deployment'
+        },
+        {
+          title: '步驟 1：建立 Namespace (demo-shop)',
+          cmd: '$ kubectl apply -f manifests/01-namespace-and-pod.yaml',
+          out: 'namespace/demo-shop created',
+          explain: '先建立專屬 Namespace，避免服務與其他系統混雜並方便權限與資源管理。',
+          ns: true, cfg: false, deploy: false, svc: false, gw: false, hpa: false, traffic: false,
+          podsHtml: '等待設定檔與 Deployment...'
+        },
+        {
+          title: '步驟 2：建立 ConfigMap 與 Secret',
+          cmd: '$ kubectl apply -f manifests/02-configmap-secret.yaml',
+          out: 'configmap/shop-app-config created\nsecret/shop-app-secret created',
+          explain: '先備妥環境設定與密鑰，待會 Deployment 啟動 Pod 時才能立刻掛載讀取。',
+          ns: true, cfg: true, deploy: false, svc: false, gw: false, hpa: false, traffic: false,
+          podsHtml: '設定就緒，等待 Deployment...'
+        },
+        {
+          title: '步驟 3：建立 Deployment 並啟動 2 個 v1 Pod',
+          cmd: '$ kubectl apply -f manifests/03-deployment-rolling-update.yaml',
+          out: 'deployment.apps/demo-web-app created\n# 等待 Pod 通過 readinessProbe...\nNAME                           READY   STATUS\ndemo-web-app-v1-a8f2c          1/1     Running\ndemo-web-app-v1-b3d91          1/1     Running',
+          explain: 'Deployment 透過 ReplicaSet 在不同 Worker Node 上拉起 Pod，並驗證通過 startup/readiness/liveness Probe。',
+          ns: true, cfg: true, deploy: true, svc: false, gw: false, hpa: false, traffic: false,
+          podsHtml: '<span class="badge tint-primary">2× v1 Ready</span>（<code>10.244.1.8</code>, <code>10.244.2.9</code>）'
+        },
+        {
+          title: '步驟 4：建立 Service 彙整 Pod Endpoints',
+          cmd: '$ kubectl apply -f manifests/04-services.yaml',
+          out: 'service/shop-web-clusterip created\n# EndpointSlice 已自動綁定 2 個 Ready IP',
+          explain: 'Service 給定固定內部虛擬 IP 與 DNS，但此時還只能從叢集內部存取。',
+          ns: true, cfg: true, deploy: true, svc: true, gw: false, hpa: false, traffic: false,
+          podsHtml: '<span class="badge tint-primary">2× v1 Ready</span>（已註冊進 Service）'
+        },
+        {
+          title: '步驟 5：建立 Gateway API 接通外部真實流量！',
+          cmd: '$ kubectl apply -f manifests/05-gateway-api.yaml',
+          out: 'gatewayclass/prod-gateway-class created\ngateway/shop-gateway programmed (Address: 203.0.113.50)\nhttproute/shop-http-route accepted',
+          explain: 'Gateway 取得外部 IP 並載入 HTTPRoute 規則，外部使用者的 HTTPS 請求正式一路打通到底層 Pod！',
+          ns: true, cfg: true, deploy: true, svc: true, gw: true, hpa: false, traffic: true,
+          podsHtml: '<span class="badge tint-success">2× v1 Ready</span>（持續接收外部流量中）'
+        },
+        {
+          title: '步驟 6：掛上 HPA 完成自動化彈性架構',
+          cmd: '$ kubectl apply -f manifests/06-hpa.yaml',
+          out: 'horizontalpodautoscaler.autoscaling/demo-web-app-hpa created\n# TARGETS: 38%/60%, MINPODS: 2, MAXPODS: 8, REPLICAS: 2',
+          explain: '佈署完成！服務已具備零中斷版本更新、L7 智慧路由、高負載自動擴容與故障自動重啟能力。',
+          ns: true, cfg: true, deploy: true, svc: true, gw: true, hpa: true, traffic: true,
+          podsHtml: '<span class="badge tint-success">2× v1 Ready</span>（受 HPA 與自癒保護）'
+        }
+      ];
+
+      var stepIdx = 0;
+      var autoTimer = null;
+      var rafId = null;
+      var flows = [];
+
+      function stopAuto() {
+        if (autoTimer !== null) { clearInterval(autoTimer); autoTimer = null; }
+        document.getElementById('btn-e2e-auto').textContent = '▶ 自動完成佈署';
+      }
+
+      function stopTraffic() {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+        flows = [];
+      }
+
+      function drawTraffic(on) {
+        stopTraffic();
+        var canvas = document.getElementById('e2e-canvas');
+        var svg = document.getElementById('e2e-svg');
+        svg.innerHTML = '';
+        if (!on) return;
+
+        var cR = canvas.getBoundingClientRect();
+        var ns = 'http://www.w3.org/2000/svg';
+        var chain = [
+          ['lbox-gw', 'lbox-svc', 'var(--primary)', 0],
+          ['lbox-svc', 'lbox-deploy', 'var(--v2)', 0.4]
+        ];
+        chain.forEach(function (seg) {
+          var r1 = document.getElementById(seg[0]).getBoundingClientRect();
+          var r2 = document.getElementById(seg[1]).getBoundingClientRect();
+          var x1 = r1.left - cR.left + r1.width / 2;
+          var y1 = r1.bottom - cR.top;
+          var x2 = r2.left - cR.left + r2.width / 2;
+          var y2 = r2.top - cR.top;
+          var d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' L ' + x2.toFixed(1) + ' ' + y2.toFixed(1);
+          var p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          p.setAttribute('fill', 'none');
+          p.setAttribute('stroke', seg[2]);
+          p.setAttribute('stroke-width', '2.5');
+          svg.appendChild(p);
+          var dot = document.createElementNS(ns, 'circle');
+          dot.setAttribute('r', '5');
+          dot.setAttribute('fill', seg[2]);
+          svg.appendChild(dot);
+          flows.push({ path: p, dot: dot, offset: seg[3] });
+        });
+
+        function tick(ts) {
+          for (var i = 0; i < flows.length; i++) {
+            var fl = flows[i];
+            var len = fl.path.getTotalLength();
+            if (len > 0) {
+              var pt = fl.path.getPointAtLength((((ts * 0.001) + fl.offset) % 1) * len);
+              fl.dot.setAttribute('cx', pt.x.toFixed(1));
+              fl.dot.setAttribute('cy', pt.y.toFixed(1));
+            }
+          }
+          rafId = requestAnimationFrame(tick);
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function setBoxState(boxId, tagId, active, labelWhenOn) {
+        var box = document.getElementById(boxId);
+        var tag = document.getElementById(tagId);
+        box.classList.toggle('built', active);
+        box.classList.toggle('live', active && E2E_STEPS[stepIdx].traffic);
+        if (active) {
+          tag.className = 'badge tint-success';
+          tag.style.backgroundColor = '';
+          tag.style.color = '';
+          tag.textContent = labelWhenOn;
+        } else {
+          tag.className = 'badge';
+          tag.style.backgroundColor = 'var(--secondary)';
+          tag.style.color = 'var(--muted)';
+          tag.textContent = '未建立';
+        }
+      }
+
+      function renderE2e() {
+        var st = E2E_STEPS[stepIdx];
+        document.getElementById('e2e-step-strip').innerHTML = E2E_STEPS.map(function (_, i) {
+          return '<button type="button" data-e2estep="' + i + '" class="btn ' + (i === stepIdx ? 'btn-primary' : '') + '">S' + i + '</button>';
+        }).join('');
+        document.querySelectorAll('[data-e2estep]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            stopAuto();
+            stepIdx = parseInt(b.getAttribute('data-e2estep'), 10);
+            renderE2e();
+          });
+        });
+
+        setBoxState('lbox-ns', 'tag-ns', st.ns, 'Active');
+        setBoxState('lbox-cfg', 'tag-cfg', st.cfg, 'Loaded');
+        setBoxState('lbox-deploy', 'tag-deploy', st.deploy, '2 Ready');
+        setBoxState('lbox-svc', 'tag-svc', st.svc, '2 Endpoints');
+        setBoxState('lbox-gw', 'tag-gw', st.gw, 'Programmed');
+        setBoxState('lbox-hpa', 'tag-hpa', st.hpa, 'Monitoring');
+
+        document.getElementById('e2e-pods-preview').innerHTML = st.podsHtml;
+        document.getElementById('e2e-term-title').textContent = st.title;
+        document.getElementById('e2e-term-cmd').textContent = st.cmd;
+        document.getElementById('e2e-term-out').textContent = st.out;
+        document.getElementById('e2e-step-explain').textContent = st.explain;
+
+        document.getElementById('btn-e2e-prev').disabled = stepIdx <= 0;
+        document.getElementById('btn-e2e-next').disabled = stepIdx >= E2E_STEPS.length - 1;
+
+        var opsDisabled = !st.traffic;
+        ['btn-ops-rollout', 'btn-ops-hpa', 'btn-ops-heal'].forEach(function (id) {
+          document.getElementById(id).disabled = opsDisabled;
+        });
+
+        requestAnimationFrame(function () { drawTraffic(st.traffic); });
+      }
+
+      document.getElementById('btn-e2e-auto').addEventListener('click', function () {
+        if (autoTimer !== null) {
+          stopAuto();
+          return;
+        }
+        if (stepIdx >= E2E_STEPS.length - 1) stepIdx = 0;
+        renderE2e();
+        document.getElementById('btn-e2e-auto').textContent = '⏸ 暫停佈署';
+        autoTimer = setInterval(function () {
+          if (stepIdx < E2E_STEPS.length - 1) {
+            stepIdx++;
+            renderE2e();
+          } else {
+            stopAuto();
+          }
+        }, 1400);
+      });
+
+      document.getElementById('btn-e2e-prev').addEventListener('click', function () {
+        stopAuto();
+        if (stepIdx > 0) { stepIdx--; renderE2e(); }
+      });
+      document.getElementById('btn-e2e-next').addEventListener('click', function () {
+        stopAuto();
+        if (stepIdx < E2E_STEPS.length - 1) { stepIdx++; renderE2e(); }
+      });
+      document.getElementById('btn-e2e-reset').addEventListener('click', function () {
+        stopAuto();
+        stepIdx = 0;
+        renderE2e();
+      });
+
+      // Day-2 Ops Buttons
+      document.getElementById('btn-ops-rollout').addEventListener('click', function () {
+        document.getElementById('e2e-term-title').textContent = 'Day-2 演練：零中斷滾動更新至 v2';
+        document.getElementById('e2e-term-cmd').textContent = '$ kubectl set image deployment/demo-web-app web=nginx:1.27-alpine';
+        document.getElementById('e2e-term-out').textContent = 'deployment.apps/demo-web-app image updated\nWaiting for rollout to finish: 1 new replica ready...\ndeployment "demo-web-app" successfully rolled out';
+        document.getElementById('e2e-pods-preview').innerHTML = '<span class="badge tint-success">2× v2 Ready</span>（平滑替換完成，全程 0 中斷）';
+      });
+
+      document.getElementById('btn-ops-hpa').addEventListener('click', function () {
+        document.getElementById('e2e-term-title').textContent = 'Day-2 演練：流量高峰觸發 HPA 擴展';
+        document.getElementById('e2e-term-cmd').textContent = '$ kubectl get hpa demo-web-app-hpa';
+        document.getElementById('e2e-term-out').textContent = 'TARGETS: 92%/60% -> Scaling deployment/demo-web-app from 2 to 4\nService EndpointSlice 已自動擴充至 4 個健康端點';
+        document.getElementById('tag-deploy').textContent = '4 Ready';
+        document.getElementById('tag-svc').textContent = '4 Endpoints';
+        document.getElementById('e2e-pods-preview').innerHTML = '<span class="badge tint-warning">4× Pod Ready</span>（HPA 自動擴展分流中）';
+      });
+
+      document.getElementById('btn-ops-heal').addEventListener('click', function () {
+        document.getElementById('e2e-term-title').textContent = 'Day-2 演練：單一 Pod 異常自動修復';
+        document.getElementById('e2e-term-cmd').textContent = '$ kubectl get events --sort-by=.lastTimestamp';
+        document.getElementById('e2e-term-out').textContent = 'Warning  Unhealthy   Liveness probe failed -> Killing container\nNormal   Created     kubelet restarted container (RESTARTS=1)\nNormal   Ready       Pod restored to Service Endpoints';
+        document.getElementById('e2e-pods-preview').innerHTML = '<span class="badge tint-success">自癒恢復 Ready</span>（RESTARTS: 1，服務無感）';
+      });
+
+      var ALL_CMDS =
+        '# 1. 建立 Namespace\n' +
+        'kubectl apply -f manifests/01-namespace-and-pod.yaml\n\n' +
+        '# 2. 建立 ConfigMap 與 Secret\n' +
+        'kubectl apply -f manifests/02-configmap-secret.yaml\n\n' +
+        '# 3. 佈署 Deployment (RollingUpdate)\n' +
+        'kubectl apply -f manifests/03-deployment-rolling-update.yaml\n\n' +
+        '# 4. 建立 ClusterIP Service\n' +
+        'kubectl apply -f manifests/04-services.yaml\n\n' +
+        '# 5. 設定 GatewayClass / Gateway / HTTPRoute\n' +
+        'kubectl apply -f manifests/05-gateway-api.yaml\n\n' +
+        '# 6. 啟用 HPA 自動水平擴縮\n' +
+        'kubectl apply -f manifests/06-hpa.yaml\n\n' +
+        '# 7. 驗證狀態與即時觀察\n' +
+        'kubectl get gateway,httproute,svc,deploy,hpa -A';
+
+      document.getElementById('e2e-commands-pre').textContent = ALL_CMDS;
+      if (window.K8sSite) {
+        window.K8sSite.bindCopyButton(document.getElementById('btn-copy-e2e'), function () { return ALL_CMDS; });
+      }
+
+      window.addEventListener('resize', function () { requestAnimationFrame(function () { drawTraffic(E2E_STEPS[stepIdx].traffic); }); });
+      window.addEventListener('k8s-themechange', function () { requestAnimationFrame(function () { drawTraffic(E2E_STEPS[stepIdx].traffic); }); });
+
+      renderE2e();
+    })();
+  </script>
+</body>
+</html>

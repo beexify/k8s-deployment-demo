@@ -1,38 +1,49 @@
-# Kubernetes Deployment 更新機制範例與互動圖解
+# Kubernetes 從無到有佈署互動圖解（多頁視覺化學習網站）
 
-透過互動式動畫網頁與完整的 Kubernetes YAML 範例，說明 `Deployment` 的兩種主要更新策略：**`RollingUpdate`（滾動更新）** 與 **`Recreate`（重建更新）**。
+以純原生 HTML / CSS / JavaScript 建置的多頁互動視覺化教學網站，從零認識 Kubernetes 叢集架構一路走到 Gateway API 對外曝光、HPA 自動擴縮與故障自癒。
 
-## 線上互動動畫頁面（GitHub Pages）
+## 線上互動網站（GitHub Pages）
 
-👉 **[開啟互動式圖解頁面](https://beexify.github.io/k8s-deployment-demo/)**
+- **首頁：從無到有全景互動地圖** — https://beexify.github.io/k8s-deployment-demo/
+- **第 1 課：叢集架構與第一個 Pod** — https://beexify.github.io/k8s-deployment-demo/01-cluster-and-pod/
+- **第 2 課：ConfigMap、Secret 與三大 Probe** — https://beexify.github.io/k8s-deployment-demo/02-config-and-probes/
+- **第 3 課：Deployment 更新策略（RollingUpdate / Recreate 雙視角）** — https://beexify.github.io/k8s-deployment-demo/03-deployment/
+- **第 4 課：Service 導流與 EndpointSlice** — https://beexify.github.io/k8s-deployment-demo/04-service-networking/
+- **第 5 課：Gateway API 路由與金絲雀分流** — https://beexify.github.io/k8s-deployment-demo/05-gateway-api/
+- **第 6 課：HPA 自動擴縮與故障重啟自癒** — https://beexify.github.io/k8s-deployment-demo/06-hpa-and-self-healing/
+- **第 7 課：從 0 到上線完整佈署實戰沙盒** — https://beexify.github.io/k8s-deployment-demo/07-end-to-end-deploy/
 
-頁面功能包含：
-- 即時模擬 **RollingUpdate**、**Recreate** 與 **同步並排對比 (Side-by-Side)**
-- 支援切換 **ReplicaSet 視角**（邏輯副本控制器視角）與 **Node 視角**（Worker Node 分散排程與 CPU / Memory 資源配置視角）
-- 動態調整 `replicas`、`maxSurge`、`maxUnavailable` 參數，觀察 Pod 生命週期、Service 流量導向與 `503` 服務中斷差異
-- 時間軸可用性圖表、原理比較表，以及與參數即時同步的 YAML 範例
+## 目錄與檔案結構
 
-## 檔案清單
-
-- `index.html`：離線單檔版互動式動畫教學網頁（GitHub Pages 入口）
-- `deployment-rolling-update.yaml`：`RollingUpdate` Deployment + Service 完整範例
-- `deployment-recreate.yaml`：`Recreate` Deployment + Service 完整範例
+```text
+├── index.html                        # 首頁：全景互動架構圖與課程地圖
+├── shared/
+│   ├── theme.css                     # 共用樣式、淺色/深色主題（無外部相依）
+│   └── nav.js                        # 全站導覽列與上下課切換元件
+├── 01-cluster-and-pod/index.html     # 第 1 課
+├── 02-config-and-probes/index.html   # 第 2 課
+├── 03-deployment/index.html          # 第 3 課（整合 RollingUpdate/Recreate 與雙視角）
+├── 04-service-networking/index.html  # 第 4 課
+├── 05-gateway-api/index.html         # 第 5 課
+├── 06-hpa-and-self-healing/index.html# 第 6 課
+├── 07-end-to-end-deploy/index.html   # 第 7 課
+└── manifests/                        # 各課對應的可直接 kubectl apply 範例 YAML
+    ├── 01-namespace-and-pod.yaml
+    ├── 02-configmap-secret.yaml
+    ├── 03-deployment-rolling-update.yaml
+    ├── 03-deployment-recreate.yaml
+    ├── 04-services.yaml
+    ├── 05-gateway-api.yaml
+    └── 06-hpa.yaml
+```
 
 ## 快速於叢集測試
 
-### 1. RollingUpdate（滾動更新）
-
 ```bash
-kubectl apply -f deployment-rolling-update.yaml
-kubectl set image deployment/demo-web-app web=nginx:1.27-alpine
-kubectl rollout status deployment/demo-web-app
-kubectl rollout undo deployment/demo-web-app
-```
-
-### 2. Recreate（重建更新）
-
-```bash
-kubectl apply -f deployment-recreate.yaml
-kubectl set image deployment/demo-web-app-recreate web=nginx:1.27-alpine
-kubectl rollout status deployment/demo-web-app-recreate
+kubectl apply -f manifests/01-namespace-and-pod.yaml
+kubectl apply -f manifests/02-configmap-secret.yaml
+kubectl apply -f manifests/03-deployment-rolling-update.yaml
+kubectl apply -f manifests/04-services.yaml
+kubectl apply -f manifests/05-gateway-api.yaml
+kubectl apply -f manifests/06-hpa.yaml
 ```

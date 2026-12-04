@@ -1,0 +1,125 @@
+# ==============================================================================
+# Kubernetes Deployment 範例：RollingUpdate (滾動更新)
+# ==============================================================================
+# 說明：
+#   RollingUpdate 是 Kubernetes Deployment 的預設更新策略。
+#   更新時會逐步建立新版 ReplicaSet 的 Pod，並等待新 Pod 通過 readinessProbe 後，
+#   才逐步刪除舊版 ReplicaSet 的 Pod，藉此達成零中斷 (Zero-Downtime) 部署。
+#
+# 常用操作指令：
+#   1. 套用此範例檔案：
+#      kubectl apply -f deployment-rolling-update.yaml
+#   2. 觸發滾動更新（將映像檔從 v1 升級為 v2）：
+#      kubectl set image deployment/demo-web-app web=nginx:1.27-alpine
+#   3. 即時觀察更新進度：
+#      kubectl rollout status deployment/demo-web-app
+#   4. 查看歷史修訂版本：
+#      kubectl rollout history deployment/demo-web-app
+#   5. 若新版有問題，一鍵回滾至上一版：
+#      kubectl rollout undo deployment/demo-web-app
+# ==============================================================================
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-web-app
+  namespace: default
+  labels:
+    app: demo-web-app
+    env: example
+spec:
+  # 期望維持的 Pod 副本數量
+  replicas: 4
+  # 保留的舊版 ReplicaSet 數量（用於 rollout undo 回滾）
+  revisionHistoryLimit: 5
+
+  # 注意：selector.matchLabels 刻意「不包含」version 標籤，
+  # 這樣在 RollingUpdate 期間，v1 與 v2 的 Pod 才能同時隸屬於同一個 Deployment 與 Service，
+  # 實現新舊版本平滑切換流量。
+  selector:
+    matchLabels:
+      app: demo-web-app
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # maxSurge: 更新期間「最多可超出」replicas 的 Pod 數量
+      # 可填整數（如 1）或百分比（如 25%，無條件進位）
+      # replicas=4, maxSurge=1 代表叢集中最多同時存在 4 + 1 = 5 個 Pod
+      maxSurge: 1
+
+      # maxUnavailable: 更新期間「最多允許不可用」的 Pod 數量
+      # 可填整數（如 1）或百分比（如 25%，無條件捨去）
+      # 若設為 0，則可確保容量完全不下降（最少需維持 4 - 0 = 4 個 Ready Pod），但前提是 maxSurge >= 1
+      maxUnavailable: 1
+
+  template:
+    metadata:
+      labels:
+        app: demo-web-app
+        # template 內的標籤可記錄版本，每次更改 template 都會產生新的 ReplicaSet
+        version: v1
+    spec:
+      # Pod 收到終止訊號 (SIGTERM) 後的最大寬限等待時間（秒）
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: nginx:1.25-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          env:
+            - name: APP_VERSION
+              value: "v1"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+
+          # readinessProbe 對 RollingUpdate 至關重要：
+          # Deployment Controller 會等待新版 Pod 通過 readinessProbe 變成 Ready 狀態，
+          # 才會將其加入 Service Endpoints 並繼續下一批舊 Pod 的刪除作業。
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 3
+
+          # livenessProbe 用於偵測容器是否死鎖或無回應，失敗時由 kubelet 重啟容器
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+
+          # 優雅下線：在送出 SIGTERM 前先暫停 5 秒，等待 kube-proxy / Ingress 移除 Endpoint，
+          # 避免正在處理中的連線或剛轉入的請求遇到 502/504 錯誤
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-web-app-svc
+  namespace: default
+  labels:
+    app: demo-web-app
+spec:
+  type: ClusterIP
+  # Service 只依賴 app: demo-web-app 標籤導流，
+  # 因此會自動將流量分散到所有「Ready」的 v1 與 v2 Pod，並自動排除 Terminating 或 NotReady 的 Pod
+  selector:
+    app: demo-web-app
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: http

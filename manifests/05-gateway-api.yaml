@@ -1,0 +1,106 @@
+# ==============================================================================
+# 第 5 課範例：Kubernetes Gateway API (GatewayClass / Gateway / HTTPRoute)
+# ==============================================================================
+# 說明：
+#   展示官方標準 Gateway API 的角色分工與 L7 路由能力：
+#   - GatewayClass：由基礎設施團隊管理（指定 Envoy / NGINX / Cilium 等控制器）
+#   - Gateway：由叢集維運團隊管理（監聽 80/443 埠、TLS 憑證與跨命名空間路由授權）
+#   - HTTPRoute：由應用開發團隊管理（Path / Header 匹配與 Canary 權重分流）
+#   - ReferenceGrant：允許跨 Namespace 安全引用後端 Service
+#
+# 前置條件：叢集需已安裝 Gateway API CRD 與任一相容實作（如 Envoy Gateway / Cilium）
+# ==============================================================================
+
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: prod-gateway-class
+spec:
+  # 依實際安裝的 Gateway 控制器替換，例如 gateway.envoyproxy.io/gatewayclass-controller
+  controllerName: example.net/gateway-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop-gateway
+  namespace: demo-shop
+spec:
+  gatewayClassName: prod-gateway-class
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: shop-tls-cert
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-http-route
+  namespace: demo-shop
+spec:
+  parentRefs:
+    - name: shop-gateway
+      sectionName: http
+  hostnames:
+    - "shop.example.com"
+  rules:
+    # 規則 1：Header 精準灰度測試（X-Env: canary 直接導向 v2）
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+          headers:
+            - name: X-Env
+              value: canary
+      backendRefs:
+        - name: shop-api-v2
+          port: 80
+          weight: 100
+    # 規則 2：/api 路徑權重金絲雀分流（v1 80% / v2 20%）
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      backendRefs:
+        - name: shop-api-v1
+          port: 80
+          weight: 80
+        - name: shop-api-v2
+          port: 80
+          weight: 20
+    # 規則 3：預設首頁與前端靜態路徑
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: shop-web-clusterip
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-gateway-to-payments
+  namespace: demo-payments
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: demo-shop
+  to:
+    - group: ""
+      kind: Service
+      name: payments-svc

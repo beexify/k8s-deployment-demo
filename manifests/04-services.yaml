@@ -1,0 +1,65 @@
+# ==============================================================================
+# 第 4 課範例：Kubernetes Service 類型比較 (ClusterIP / NodePort / LoadBalancer)
+# ==============================================================================
+# 說明：
+#   展示三種常見 Service 類型如何透過 label selector 對應 Pod 並更新 EndpointSlice。
+#
+# 常用指令：
+#   kubectl apply -f 04-services.yaml
+#   kubectl get svc,endpointslices -n demo-shop
+# ==============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-web-clusterip
+  namespace: demo-shop
+  labels:
+    app: demo-web-app
+spec:
+  # 預設類型：僅供叢集內部 Pod 透過 ClusterIP 或 CoreDNS (shop-web-clusterip.demo-shop.svc.cluster.local) 呼叫
+  type: ClusterIP
+  selector:
+    app: demo-web-app
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-web-nodeport
+  namespace: demo-shop
+  labels:
+    app: demo-web-app
+spec:
+  # 在每台 Worker Node 上開啟固定埠號 (30000-32767)，外部流量可透過 <NodeIP>:30080 進入
+  type: NodePort
+  selector:
+    app: demo-web-app
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 80
+      nodePort: 30080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop-web-lb
+  namespace: demo-shop
+  labels:
+    app: demo-web-app
+spec:
+  # 整合雲端供應商（AWS NLB / GCP LB / MetalLB）配置對外公開 IP，並自動轉發至 NodePort -> Pod
+  type: LoadBalancer
+  selector:
+    app: demo-web-app
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 80

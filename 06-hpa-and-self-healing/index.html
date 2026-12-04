@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第 6 課：HPA 自動水平擴縮與故障自動重啟／自癒演示</title>
+  <meta name="description" content="互動模擬 Kubernetes HorizontalPodAutoscaler (HPA) 條件觸發擴展 (Scale Out) 與冷卻縮小 (Scale In)，並實測容器崩潰原地重啟、CrashLoopBackOff、livenessProbe 強制重啟與節點離線跨節點補建。" />
+  <link rel="stylesheet" href="../shared/theme.css" />
+  <style>
+    .hpa-pods-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 640px) {
+      .hpa-pods-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 900px) {
+      .hpa-pods-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    .node-down {
+      border-color: var(--error) !important;
+      background-color: color-mix(in srgb, var(--error) 8%, var(--surface)) !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="site-nav-mount"></div>
+
+  <div class="container">
+    <header class="site-header">
+      <div>
+        <h1>第 6 課：HPA 自動擴縮與故障自動重啟／自癒</h1>
+        <p class="subtitle">
+          當流量暴增或驟降時，<code class="inline-code">HPA</code> 如何依公式動態擴展與冷卻縮小副本；當容器崩潰、程式卡死或整台 Node 離線時，<code class="inline-code">kubelet</code> 與 Controller 又如何分層自動修復。
+        </p>
+      </div>
+      <span class="badge tint-primary">manifests/06-hpa.yaml</span>
+    </header>
+
+    <main style="display: flex; flex-direction: column; gap: 24px;">
+
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 18px;">
+        <div class="controls-row">
+          <div role="tablist" aria-label="HPA 與故障自癒切換" class="tablist">
+            <button id="tab-hpa" type="button" data-l6tab="hpa" class="btn btn-tab active">1. HPA 自動擴展與縮小模擬</button>
+            <button id="tab-heal" type="button" data-l6tab="heal" class="btn btn-tab">2. 故障自動重啟與自癒模擬器</button>
+          </div>
+          <span class="muted-xs">對應 API：<code>autoscaling/v2</code> + <code>kubelet</code></span>
+        </div>
+
+        <!-- ===================================================================
+             TAB 1: HPA Scale Out & Scale In
+             =================================================================== -->
+        <div id="panel-hpa" style="display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+              <button id="btn-hpa-play" type="button" class="btn btn-primary">▶ 播放自動採樣</button>
+              <button id="btn-hpa-step" type="button" class="btn">步進 +1 採樣週期</button>
+              <button id="btn-hpa-reset" type="button" class="btn">重置</button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button type="button" data-hpa-scene="normal" class="btn hpa-scene-btn">正常流量 (穩定 140m)</button>
+              <button type="button" data-hpa-scene="spike" class="btn btn-warning hpa-scene-btn">🔥 突發高峰 (540m 觸發擴展)</button>
+              <button type="button" data-hpa-scene="drop" class="btn btn-success hpa-scene-btn">📉 流量退潮 (100m 觸發縮小)</button>
+            </div>
+          </div>
+
+          <!-- Sliders -->
+          <div class="sliders-grid">
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; font-size: 12px;">
+                <label for="hpa-load" style="font-weight: 600;">目前總流量負載 (Total CPU m)</label>
+                <code id="hpa-load-val" style="font-weight: 700; color: var(--primary);">140m</code>
+              </div>
+              <input id="hpa-load" type="range" min="100" max="660" step="20" value="140" />
+              <span class="muted-xs">每個 Pod requests.cpu = 100m (即 100% 基準)</span>
+            </div>
+
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; font-size: 12px;">
+                <label for="hpa-target" style="font-weight: 600;">目標平均 CPU 使用率 (targetCPU)</label>
+                <code id="hpa-target-val" style="font-weight: 700; color: var(--primary);">60%</code>
+              </div>
+              <input id="hpa-target" type="range" min="40" max="80" step="5" value="60" />
+              <span class="muted-xs">超過此門檻觸發 Scale Out；低於則準備 Scale In</span>
+            </div>
+
+            <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; font-size: 12px;">
+                <label for="hpa-min" style="font-weight: 600;">副本範圍 (min / maxReplicas)</label>
+                <code id="hpa-minmax-val" style="font-weight: 700; color: var(--primary);">2 ~ 6</code>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <input id="hpa-min" type="range" min="1" max="3" step="1" value="2" aria-label="minReplicas" />
+                <input id="hpa-max" type="range" min="4" max="8" step="1" value="6" aria-label="maxReplicas" />
+              </div>
+              <span class="muted-xs">左：minReplicas (1–3) / 右：maxReplicas (4–8)</span>
+            </div>
+          </div>
+
+          <!-- HPA Formula & State Readout -->
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
+              <div>
+                <strong style="font-size: 13px;">Metrics Server → HPA Controller 計算核心</strong>
+                <div id="hpa-formula-text" class="muted-xs" style="margin-top: 2px; font-family: monospace;"></div>
+              </div>
+              <span id="hpa-decision-badge" class="badge tint-success">穩定運行中</span>
+            </div>
+            <div class="grid-3">
+              <div class="surface-card" style="padding: 8px 12px; display: flex; justify-content: space-between; font-size: 12px;">
+                <span class="muted-xs">目前平均 CPU</span>
+                <code id="hpa-avg-cpu" style="font-weight: 700;">70%</code>
+              </div>
+              <div class="surface-card" style="padding: 8px 12px; display: flex; justify-content: space-between; font-size: 12px;">
+                <span class="muted-xs">運行中副本 (Ready / Total)</span>
+                <code id="hpa-rep-count" style="font-weight: 700;">2 / 2</code>
+              </div>
+              <div class="surface-card" style="padding: 8px 12px; display: flex; justify-content: space-between; font-size: 12px;">
+                <span class="muted-xs">縮容冷卻視窗 (Stabilization)</span>
+                <code id="hpa-cooldown-txt" style="font-weight: 700;">無倒數</code>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live HPA Pods Grid -->
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 10px;">
+            <strong style="font-size: 13px;">Deployment 即時 Pod 負載分佈</strong>
+            <div id="hpa-pods-grid" class="hpa-pods-grid"></div>
+          </div>
+
+          <!-- Dual-Series SVG Chart -->
+          <div class="surface-inset" style="padding: 14px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;">
+              <strong style="font-size: 13px;">平均 CPU% 與副本數變化時間軸（虛線 = 目標門檻）</strong>
+              <span class="muted-xs">藍柱：副本數 • 橘/綠折線：平均 CPU%</span>
+            </div>
+            <div style="width: 100%; overflow-x: auto;">
+              <svg id="hpa-chart-svg" width="700" height="160" viewBox="0 0 700 160" style="display: block;"></svg>
+            </div>
+          </div>
+
+          <!-- Live Synced HPA YAML -->
+          <div class="surface-inset yaml-box">
+            <pre id="hpa-yaml-live"></pre>
+          </div>
+        </div>
+
+        <!-- ===================================================================
+             TAB 2: Fault Injection & Automatic Self-Healing
+             =================================================================== -->
+        <div id="panel-heal" class="hidden" style="display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;">
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <button id="btn-fault-oom" type="button" class="btn btn-danger">💥 模擬容器崩潰 (OOMKilled)</button>
+              <button id="btn-fault-crashloop" type="button" class="btn btn-danger">🔁 連續崩潰 (CrashLoopBackOff)</button>
+              <button id="btn-fault-deadlock" type="button" class="btn btn-warning">🧊 模擬程式卡死 (liveness 重啟)</button>
+              <button id="btn-fault-delpod" type="button" class="btn btn-warning">🗑 刪除 Pod (ReplicaSet 補建)</button>
+              <button id="btn-fault-node" type="button" class="btn btn-danger">🔌 讓 worker-node-2 離線</button>
+            </div>
+            <button id="btn-heal-cluster-reset" type="button" class="btn">重置叢集</button>
+          </div>
+
+          <div id="heal-canvas" class="surface-inset stage-canvas" style="padding: 16px;">
+            <svg id="heal-svg" class="traffic-overlay" aria-hidden="true"></svg>
+
+            <div class="stage-layer" style="display: flex; flex-direction: column; align-items: center; gap: 24px;">
+              <div id="heal-svc-box" class="surface-card" style="padding: 10px 16px; text-align: center; max-width: 340px; width: 100%;">
+                <strong style="font-size: 13px;">Kubernetes Service (<code>demo-web-app-svc</code>)</strong>
+                <div id="heal-svc-ep" class="muted-xs" style="margin-top: 2px;">Active Endpoints: 3 Ready</div>
+              </div>
+
+              <div id="heal-nodes-grid" class="grid-3" style="width: 100%;"></div>
+            </div>
+          </div>
+
+          <div class="surface-inset" style="padding: 12px; display: flex; flex-direction: column; gap: 6px;">
+            <strong style="font-size: 12px;">叢集事件紀錄 (kubectl get events)</strong>
+            <div id="heal-event-log" class="event-log" aria-live="polite" style="padding: 4px 0;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Comparison / Takeaways -->
+      <section class="surface-card" style="padding: 18px; display: flex; flex-direction: column; gap: 12px;">
+        <h2>兩種自動修復機制分工總結</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>情境</th>
+                <th>負責修復元件</th>
+                <th>Pod 名稱 / IP 會變嗎？</th>
+                <th>服務會中斷嗎？</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>容器內進程崩潰 (OOM / Exit)</td>
+                <td>該節點的 <code>kubelet</code> (<code>restartPolicy: Always</code>)</td>
+                <td>不變（原地重啟容器，<code>RESTARTS +1</code>）</td>
+                <td>單一 Pod 短暫摘除，其餘副本繼續服務</td>
+              </tr>
+              <tr>
+                <td>進程假死 (Deadlock)</td>
+                <td><code>livenessProbe</code> 偵測後交由 <code>kubelet</code> 重啟</td>
+                <td>不變（原地重啟容器，<code>RESTARTS +1</code>）</td>
+                <td><code>readinessProbe</code> 先摘除流量再重啟，無感修復</td>
+              </tr>
+              <tr>
+                <td>Pod 被刪除或整台 Node 當機</td>
+                <td>Control Plane 的 <code>ReplicaSet Controller</code> + <code>Scheduler</code></td>
+                <td>會變（在健康節點建立全新名稱與新 IP 的 Pod）</td>
+                <td>只要副本數 ≥ 2 且分散節點，整體零中斷</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+    </main>
+
+    <div id="lesson-pager-mount"></div>
+
+    <footer class="site-footer">
+      <span>Kubernetes 從無到有佈署互動圖解 • 第 6 課：HPA 與自癒</span>
+      <span>檔案：manifests/06-hpa.yaml</span>
+    </footer>
+  </div>
+
+  <script src="../shared/nav.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      if (window.K8sSite) {
+        window.K8sSite.init({ activeId: '06', basePath: '..' });
+      }
+
+      // =======================================================================
+      // Deterministic HPA Formula (exported/tested)
+      // =======================================================================
+      function calculateDesiredReplicas(currentReplicas, avgCpuPct, targetCpuPct, minReplicas, maxReplicas) {
+        if (!targetCpuPct || targetCpuPct <= 0) return minReplicas;
+        var desired = Math.ceil(currentReplicas * (avgCpuPct / targetCpuPct));
+        return Math.max(minReplicas, Math.min(maxReplicas, desired));
+      }
+
+      // =======================================================================
+      // Tab 1: HPA Simulation Engine
+      // =======================================================================
+      var hpa = {
+        minReplicas: 2,
+        maxReplicas: 6,
+        targetCpuPct: 60,
+        loadM: 140,
+        pods: [],
+        nextPodId: 1,
+        tick: 0,
+        cooldownTicks: 0,
+        history: [],
+        timerId: null
+      };
+
+      function initHpa() {
+        if (hpa.timerId !== null) { clearInterval(hpa.timerId); hpa.timerId = null; }
+        document.getElementById('btn-hpa-play').textContent = '▶ 播放自動採樣';
+        hpa.pods = [];
+        hpa.nextPodId = 1;
+        hpa.tick = 0;
+        hpa.cooldownTicks = 0;
+        hpa.history = [];
+        for (var i = 0; i < hpa.minReplicas; i++) {
+          hpa.pods.push({ id: 'web-' + (hpa.nextPodId++), status: 'ready' });
+        }
+        recordHpaSnapshot('初始穩定運行中', 'tint-success');
+        renderHpa();
+      }
+
+      function getAvgCpuPct() {
+        var readyCount = hpa.pods.filter(function (p) { return p.status === 'ready'; }).length;
+        if (readyCount === 0) return 0;
+        return Math.round(hpa.loadM / readyCount);
+      }
+
+      function recordHpaSnapshot(statusText, statusClass) {
+        var avg = getAvgCpuPct();
+        var readyCount = hpa.pods.filter(function (p) { return p.status === 'ready'; }).length;
+        hpa.history.push({ tick: hpa.tick, avgCpu: avg, replicas: readyCount });
+        if (hpa.history.length > 14) hpa.history.shift();
+        hpa.lastStatusText = statusText;
+        hpa.lastStatusClass = statusClass;
+      }
+
+      function stepHpa() {
+        hpa.tick++;
+        // 1. Promote creating pods & remove terminating pods
+        hpa.pods = hpa.pods.filter(function (p) { return p.status !== 'terminating'; });
+        for (var i = 0; i < hpa.pods.length; i++) {
+          if (hpa.pods[i].status === 'creating') hpa.pods[i].status = 'ready';
+        }
+
+        // Clamp bounds if min/max changed
+        var current = hpa.pods.length;
+        var avg = getAvgCpuPct();
+        var desired = calculateDesiredReplicas(current, avg, hpa.targetCpuPct, hpa.minReplicas, hpa.maxReplicas);
+
+        var statusText = '負載穩定，維持 ' + current + ' 副本';
+        var statusClass = 'tint-success';
+
+        if (desired > current) {
+          hpa.cooldownTicks = 0;
+          var add = Math.min(2, desired - current); // scaleUp policy max 2 per period
+          for (var a = 0; a < add; a++) {
+            hpa.pods.push({ id: 'web-' + (hpa.nextPodId++), status: 'creating' });
+          }
+          statusText = 'CPU ' + avg + '% > ' + hpa.targetCpuPct + '% → 觸發擴展 (Scale Out +' + add + ')';
+          statusClass = 'tint-warning';
+        } else if (desired < current) {
+          if (hpa.cooldownTicks < 3) {
+            hpa.cooldownTicks++;
+            statusText = '低於目標 (' + avg + '% < ' + hpa.targetCpuPct + '%) → 縮容冷卻視窗倒數 (' + hpa.cooldownTicks + '/3)';
+            statusClass = 'tint-primary';
+          } else {
+            // scaleDown policy 1 pod per period
+            hpa.pods[hpa.pods.length - 1].status = 'terminating';
+            statusText = '冷卻期滿 → 執行縮小 (Scale In -1，回收多餘副本)';
+            statusClass = 'tint-success';
+          }
+        } else {
+          hpa.cooldownTicks = 0;
+        }
+
+        recordHpaSnapshot(statusText, statusClass);
+        renderHpa();
+      }
+
+      function renderHpaChart() {
+        var svg = document.getElementById('hpa-chart-svg');
+        var pts = hpa.history;
+        var W = 700, H = 160, padL = 36, padR = 20, padT = 18, padB = 26;
+        var cW = W - padL - padR, cH = H - padT - padB;
+        var maxCpu = Math.max(120, hpa.targetCpuPct + 40);
+        for (var i = 0; i < pts.length; i++) {
+          if (pts[i].avgCpu + 20 > maxCpu) maxCpu = pts[i].avgCpu + 20;
+        }
+
+        var html = '';
+        // Target threshold dashed line
+        var ty = padT + cH - Math.round((hpa.targetCpuPct / maxCpu) * cH);
+        html += '<line x1="' + padL + '" y1="' + ty + '" x2="' + (W - padR) + '" y2="' + ty + '" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="5 4" />';
+        html += '<text x="4" y="' + (ty + 4) + '" font-size="12" font-weight="700" fill="var(--error)">' + hpa.targetCpuPct + '%</text>';
+
+        // Baseline
+        html += '<line x1="' + padL + '" y1="' + (padT + cH) + '" x2="' + (W - padR) + '" y2="' + (padT + cH) + '" stroke="var(--border)" stroke-width="1" />';
+
+        var stepW = Math.floor(cW / 14);
+        var polyPts = [];
+        for (var k = 0; k < pts.length; k++) {
+          var p = pts[k];
+          var cx = padL + k * stepW + Math.floor(stepW / 2);
+          var barH = Math.round((p.replicas / hpa.maxReplicas) * (cH * 0.75));
+          html += '<rect x="' + (cx - 10) + '" y="' + (padT + cH - barH) + '" width="20" height="' + barH + '" rx="3" fill="color-mix(in srgb, var(--v1) 28%, transparent)" stroke="var(--v1)" stroke-width="1" />';
+          html += '<text x="' + cx + '" y="' + (padT + cH + 17) + '" text-anchor="middle" font-size="12" fill="var(--muted)">T' + p.tick + '</text>';
+
+          var cy = padT + cH - Math.round((p.avgCpu / maxCpu) * cH);
+          polyPts.push(cx + ',' + cy);
+        }
+
+        if (polyPts.length > 1) {
+          html += '<polyline fill="none" stroke="var(--warning)" stroke-width="2.5" points="' + polyPts.join(' ') + '" />';
+        }
+        for (var m = 0; m < pts.length; m++) {
+          var pm = pts[m];
+          var mx = padL + m * stepW + Math.floor(stepW / 2);
+          var my = padT + cH - Math.round((pm.avgCpu / maxCpu) * cH);
+          var dotCol = pm.avgCpu > hpa.targetCpuPct ? 'var(--error)' : 'var(--success)';
+          html += '<circle cx="' + mx + '" cy="' + my + '" r="4" fill="' + dotCol + '" />';
+          html += '<text x="' + mx + '" y="' + (my - 7) + '" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">' + pm.avgCpu + '%</text>';
+        }
+
+        svg.innerHTML = html;
+      }
+
+      function renderHpa() {
+        var readyPods = hpa.pods.filter(function (p) { return p.status === 'ready'; });
+        var readyCount = readyPods.length;
+        var avg = getAvgCpuPct();
+        var desired = calculateDesiredReplicas(hpa.pods.length, avg, hpa.targetCpuPct, hpa.minReplicas, hpa.maxReplicas);
+
+        document.getElementById('hpa-load-val').textContent = hpa.loadM + 'm';
+        document.getElementById('hpa-target-val').textContent = hpa.targetCpuPct + '%';
+        document.getElementById('hpa-minmax-val').textContent = hpa.minReplicas + ' ~ ' + hpa.maxReplicas;
+
+        document.getElementById('hpa-formula-text').textContent =
+          'desiredReplicas = ceil(' + hpa.pods.length + ' × (' + avg + '% / ' + hpa.targetCpuPct + '%)) = ' + desired + '（限制於 ' + hpa.minReplicas + '..' + hpa.maxReplicas + '）';
+
+        var badge = document.getElementById('hpa-decision-badge');
+        badge.className = 'badge ' + (hpa.lastStatusClass || 'tint-success');
+        badge.textContent = hpa.lastStatusText || '穩定運行';
+
+        document.getElementById('hpa-avg-cpu').textContent = avg + '%';
+        document.getElementById('hpa-rep-count').textContent = readyCount + ' / ' + hpa.pods.length;
+        document.getElementById('hpa-cooldown-txt').textContent = hpa.cooldownTicks > 0 ? (hpa.cooldownTicks + ' / 3 週期') : '無倒數';
+
+        document.getElementById('hpa-pods-grid').innerHTML = hpa.pods.map(function (p) {
+          var podPct = p.status === 'ready' ? avg : 0;
+          var cls = p.status === 'ready' ? (podPct > hpa.targetCpuPct ? 'tint-creating' : 'tint-v2') : (p.status === 'creating' ? 'tint-creating pod-creating' : 'tint-terminating pod-terminating');
+          var barCol = podPct >= 85 ? 'var(--error)' : (podPct > hpa.targetCpuPct ? 'var(--warning)' : 'var(--success)');
+          var barPct = Math.min(100, podPct);
+
+          return (
+            '<div class="pod-card ' + cls + '" style="background-color: var(--surface);">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                '<code style="font-weight:700;font-size:12px;">' + p.id + '</code>' +
+                '<span class="badge ' + (p.status === 'ready' ? 'tint-success' : (p.status === 'creating' ? 'tint-warning' : 'tint-error')) + '">' + p.status + '</span>' +
+              '</div>' +
+              '<div style="margin-top:8px;display:flex;justify-content:space-between;font-size:12px;">' +
+                '<span class="muted-xs">CPU 利用率</span>' +
+                '<code style="font-weight:700;">' + (p.status === 'ready' ? podPct + '%' : '--') + '</code>' +
+              '</div>' +
+              '<div class="res-bar-track" style="margin-top:4px;">' +
+                '<div class="res-bar-fill" style="width:' + barPct + '%;background-color:' + barCol + ';"></div>' +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        var hpaYaml =
+          'apiVersion: autoscaling/v2\n' +
+          'kind: HorizontalPodAutoscaler\n' +
+          'metadata:\n' +
+          '  name: demo-web-app-hpa\n' +
+          'spec:\n' +
+          '  scaleTargetRef:\n' +
+          '    apiVersion: apps/v1\n' +
+          '    kind: Deployment\n' +
+          '    name: demo-web-app\n' +
+          '  minReplicas: ' + hpa.minReplicas + '\n' +
+          '  maxReplicas: ' + hpa.maxReplicas + '\n' +
+          '  metrics:\n' +
+          '    - type: Resource\n' +
+          '      resource:\n' +
+          '        name: cpu\n' +
+          '        target:\n' +
+          '          type: Utilization\n' +
+          '          averageUtilization: ' + hpa.targetCpuPct + '\n' +
+          '  behavior:\n' +
+          '    scaleDown:\n' +
+          '      stabilizationWindowSeconds: 60';
+
+        document.getElementById('hpa-yaml-live').innerHTML = hpaYaml.split('\n').map(function (ln) {
+          var esc = window.K8sSite ? window.K8sSite.escapeHtml(ln) : ln;
+          if (ln.indexOf('minReplicas:') !== -1 || ln.indexOf('maxReplicas:') !== -1 || ln.indexOf('averageUtilization:') !== -1) {
+            return '<span class="yaml-highlight">' + esc + '</span>';
+          }
+          return esc;
+        }).join('\n');
+
+        renderHpaChart();
+      }
+
+      document.getElementById('btn-hpa-play').addEventListener('click', function () {
+        if (hpa.timerId !== null) {
+          clearInterval(hpa.timerId);
+          hpa.timerId = null;
+          document.getElementById('btn-hpa-play').textContent = '▶ 播放自動採樣';
+        } else {
+          document.getElementById('btn-hpa-play').textContent = '⏸ 暫停自動採樣';
+          stepHpa();
+          hpa.timerId = setInterval(stepHpa, 1300);
+        }
+      });
+      document.getElementById('btn-hpa-step').addEventListener('click', stepHpa);
+      document.getElementById('btn-hpa-reset').addEventListener('click', initHpa);
+
+      document.getElementById('hpa-load').addEventListener('input', function (e) {
+        hpa.loadM = parseInt(e.target.value, 10);
+        renderHpa();
+      });
+      document.getElementById('hpa-target').addEventListener('input', function (e) {
+        hpa.targetCpuPct = parseInt(e.target.value, 10);
+        renderHpa();
+      });
+      document.getElementById('hpa-min').addEventListener('input', function (e) {
+        hpa.minReplicas = parseInt(e.target.value, 10);
+        renderHpa();
+      });
+      document.getElementById('hpa-max').addEventListener('input', function (e) {
+        hpa.maxReplicas = parseInt(e.target.value, 10);
+        renderHpa();
+      });
+      document.querySelectorAll('.hpa-scene-btn').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var sc = b.getAttribute('data-hpa-scene');
+          hpa.loadM = sc === 'spike' ? 540 : (sc === 'drop' ? 100 : 140);
+          document.getElementById('hpa-load').value = String(hpa.loadM);
+          renderHpa();
+          if (hpa.timerId === null) {
+            document.getElementById('btn-hpa-play').click();
+          }
+        });
+      });
+
+      // =======================================================================
+      // Tab 2: Fault Injection & Automatic Self-Healing Simulator
+      // =======================================================================
+      var healNodes = [];
+      var healPods = [];
+      var healTimers = [];
+      var healRafId = null;
+      var healFlows = [];
+      var nextPodSuffix = 4;
+
+      function logHeal(msg, tone) {
+        var el = document.getElementById('heal-event-log');
+        var row = document.createElement('div');
+        row.style.color = tone === 'err' ? 'var(--error)' : (tone === 'warn' ? 'var(--warning)' : 'var(--success)');
+        row.textContent = '[' + new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '] ' + msg;
+        el.prepend(row);
+        while (el.children.length > 14) el.removeChild(el.lastChild);
+      }
+
+      function clearHealTimers() {
+        while (healTimers.length) clearTimeout(healTimers.pop());
+      }
+
+      function resetHealCluster() {
+        clearHealTimers();
+        healNodes = [
+          { id: 'worker-node-1', status: 'Ready' },
+          { id: 'worker-node-2', status: 'Ready' },
+          { id: 'worker-node-3', status: 'Ready' }
+        ];
+        healPods = [
+          { id: 'web-pod-1', node: 'worker-node-1', ip: '10.244.1.10', status: 'Ready', restarts: 0, note: '正常服務中' },
+          { id: 'web-pod-2', node: 'worker-node-2', ip: '10.244.2.11', status: 'Ready', restarts: 0, note: '正常服務中' },
+          { id: 'web-pod-3', node: 'worker-node-3', ip: '10.244.3.12', status: 'Ready', restarts: 0, note: '正常服務中' }
+        ];
+        nextPodSuffix = 4;
+        document.getElementById('btn-fault-node').textContent = '🔌 讓 worker-node-2 離線';
+        document.getElementById('heal-event-log').innerHTML = '';
+        logHeal('叢集已就緒：3 個節點健康運行，Service 連接 3 個 Ready Pod。', 'ok');
+        renderHealCluster();
+      }
+
+      function stopHealRaf() {
+        if (healRafId !== null) { cancelAnimationFrame(healRafId); healRafId = null; }
+        healFlows = [];
+      }
+
+      function drawHealTraffic() {
+        stopHealRaf();
+        var canvas = document.getElementById('heal-canvas');
+        var svg = document.getElementById('heal-svg');
+        var svcBox = document.getElementById('heal-svc-box');
+        if (!canvas || !svg || !svcBox) return;
+        svg.innerHTML = '';
+
+        var cR = canvas.getBoundingClientRect();
+        var sR = svcBox.getBoundingClientRect();
+        var sx = sR.left - cR.left + sR.width / 2;
+        var sy = sR.bottom - cR.top;
+        var ns = 'http://www.w3.org/2000/svg';
+
+        canvas.querySelectorAll('[data-heal-pod]').forEach(function (el, idx) {
+          if (el.getAttribute('data-heal-status') !== 'Ready') return;
+          var pR = el.getBoundingClientRect();
+          var ex = pR.left - cR.left + pR.width / 2;
+          var ey = pR.top - cR.top;
+          var dy = Math.max(20, (ey - sy) * 0.5);
+          var d = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' C ' + sx.toFixed(1) + ' ' + (sy + dy).toFixed(1) + ', ' + ex.toFixed(1) + ' ' + (ey - dy).toFixed(1) + ', ' + ex.toFixed(1) + ' ' + ey.toFixed(1);
+          var p = document.createElementNS(ns, 'path');
+          p.setAttribute('d', d);
+          p.setAttribute('fill', 'none');
+          p.setAttribute('stroke', 'var(--v2)');
+          p.setAttribute('stroke-width', '2');
+          p.setAttribute('stroke-opacity', '0.5');
+          svg.appendChild(p);
+          var dot = document.createElementNS(ns, 'circle');
+          dot.setAttribute('r', '4');
+          dot.setAttribute('fill', 'var(--v2)');
+          svg.appendChild(dot);
+          healFlows.push({ path: p, dot: dot, offset: idx * 0.3 });
+        });
+
+        if (healFlows.length === 0) return;
+        function tick(ts) {
+          for (var i = 0; i < healFlows.length; i++) {
+            var fl = healFlows[i];
+            var len = fl.path.getTotalLength();
+            if (len > 0) {
+              var pt = fl.path.getPointAtLength((((ts * 0.0008) + fl.offset) % 1) * len);
+              fl.dot.setAttribute('cx', pt.x.toFixed(1));
+              fl.dot.setAttribute('cy', pt.y.toFixed(1));
+            }
+          }
+          healRafId = requestAnimationFrame(tick);
+        }
+        healRafId = requestAnimationFrame(tick);
+      }
+
+      function renderHealCluster() {
+        var readyCount = healPods.filter(function (p) { return p.status === 'Ready'; }).length;
+        document.getElementById('heal-svc-ep').textContent = 'Active Endpoints: ' + readyCount + ' Ready（僅導流至健康 Pod）';
+
+        document.getElementById('heal-nodes-grid').innerHTML = healNodes.map(function (n) {
+          var isDown = n.status !== 'Ready';
+          var podsOnNode = healPods.filter(function (p) { return p.node === n.id; });
+          var podsHtml = podsOnNode.length > 0
+            ? podsOnNode.map(function (p) {
+                var cardCls = p.status === 'Ready' ? 'tint-v2' : (p.status === 'ContainerCreating' ? 'tint-creating pod-creating' : 'tint-terminating pod-crash');
+                var badgeCls = p.status === 'Ready' ? 'tint-success' : (p.status === 'ContainerCreating' ? 'tint-warning' : 'tint-error');
+                return (
+                  '<div data-heal-pod="' + p.id + '" data-heal-status="' + p.status + '" class="pod-card ' + cardCls + '">' +
+                    '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                      '<code style="font-weight:700;font-size:12px;">' + p.id + '</code>' +
+                      '<span class="badge ' + badgeCls + '">' + p.status + '</span>' +
+                    '</div>' +
+                    '<div style="display:flex;justify-content:space-between;margin-top:4px;" class="muted-xs">' +
+                      '<span>IP: <code>' + p.ip + '</code></span>' +
+                      '<span>RESTARTS: <strong style="color:var(--text);">' + p.restarts + '</strong></span>' +
+                    '</div>' +
+                    '<div class="muted-xs" style="margin-top:3px;">' + p.note + '</div>' +
+                  '</div>'
+                );
+              }).join('')
+            : '<div class="muted-xs" style="font-style:italic;padding:12px 0;text-align:center;">' + (isDown ? '節點離線' : '無 Pod (0)') + '</div>';
+
+          return (
+            '<div class="surface-card ' + (isDown ? 'node-down' : '') + '" style="padding:12px;display:flex;flex-direction:column;gap:10px;">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:6px;">' +
+                '<code style="font-weight:700;font-size:12px;">' + n.id + '</code>' +
+                '<span class="badge ' + (isDown ? 'tint-error' : 'tint-success') + '">' + n.status + '</span>' +
+              '</div>' +
+              '<div style="display:flex;flex-direction:column;gap:8px;">' + podsHtml + '</div>' +
+            '</div>'
+          );
+        }).join('');
+
+        requestAnimationFrame(drawHealTraffic);
+      }
+
+      document.getElementById('btn-fault-oom').addEventListener('click', function () {
+        var target = healPods[0];
+        if (!target) return;
+        target.status = 'OOMKilled';
+        target.note = '記憶體超限崩潰！kubelet 準備原地重啟';
+        logHeal(target.id + ' 發生 OOMKilled (Exit Code 137)，Service 立刻停止導流至此 Pod。', 'err');
+        renderHealCluster();
+
+        healTimers.push(setTimeout(function () {
+          target.restarts++;
+          target.status = 'ContainerCreating';
+          target.note = 'kubelet 依 restartPolicy: Always 原地重啟容器中...';
+          logHeal('kubelet 自動重啟 ' + target.id + '（Pod 名稱與 IP ' + target.ip + ' 保持不變，RESTARTS=' + target.restarts + '）', 'warn');
+          renderHealCluster();
+        }, 1000));
+
+        healTimers.push(setTimeout(function () {
+          target.status = 'Ready';
+          target.note = '自動重啟完成，恢復服務';
+          logHeal(target.id + ' 通過 readinessProbe，重新加入 Service Endpoints！', 'ok');
+          renderHealCluster();
+        }, 2300));
+      });
+
+      document.getElementById('btn-fault-crashloop').addEventListener('click', function () {
+        var target = healPods[0];
+        if (!target) return;
+        target.status = 'Error (Exit 1)';
+        target.restarts++;
+        target.note = '啟動後立即閃退 (第 1 次失敗)';
+        logHeal(target.id + ' 啟動失敗 (RESTARTS=' + target.restarts + ')，kubelet 立即重試...', 'err');
+        renderHealCluster();
+
+        healTimers.push(setTimeout(function () {
+          target.restarts++;
+          target.status = 'CrashLoopBackOff';
+          target.note = '退避等待倒數：10s → 20s → 40s（防止無限快速重啟耗盡資源）';
+          logHeal(target.id + ' 連續崩潰進入 CrashLoopBackOff，執行指數退避等待...', 'warn');
+          renderHealCluster();
+        }, 1100));
+
+        healTimers.push(setTimeout(function () {
+          target.note = '退避結束，修復設定後重新啟動為 Ready！';
+          target.status = 'Ready';
+          logHeal(target.id + ' 重試啟動成功，恢復 Ready 1/1！', 'ok');
+          renderHealCluster();
+        }, 2900));
+      });
+
+      document.getElementById('btn-fault-deadlock').addEventListener('click', function () {
+        var target = healPods[2] || healPods[0];
+        target.status = 'Deadlock';
+        target.note = 'livenessProbe 失敗 1/3（容器無回應）';
+        logHeal(target.id + ' 程式假死，livenessProbe 逾時 (1/3)', 'warn');
+        renderHealCluster();
+
+        healTimers.push(setTimeout(function () {
+          target.note = 'livenessProbe 失敗 3/3 → kubelet 強制重啟！';
+          target.restarts++;
+          target.status = 'ContainerCreating';
+          logHeal('livenessProbe 連敗 3 次，kubelet 強制殺掉並自動重啟 ' + target.id + ' (RESTARTS=' + target.restarts + ')', 'err');
+          renderHealCluster();
+        }, 1200));
+
+        healTimers.push(setTimeout(function () {
+          target.status = 'Ready';
+          target.note = '自動重啟完畢，恢復正常';
+          logHeal(target.id + ' 自動重啟完成並恢復服務！', 'ok');
+          renderHealCluster();
+        }, 2400));
+      });
+
+      document.getElementById('btn-fault-delpod').addEventListener('click', function () {
+        var old = healPods[0];
+        var oldId = old.id;
+        var oldNode = old.node;
+        old.status = 'Terminating';
+        old.note = '收到刪除指令，移出 Service Endpoints';
+        logHeal('執行 kubectl delete pod ' + oldId + '：ReplicaSet Controller 偵測副本 2 < 3！', 'warn');
+        renderHealCluster();
+
+        healTimers.push(setTimeout(function () {
+          var newId = 'web-pod-' + (nextPodSuffix++);
+          var newIp = '10.244.1.' + (15 + nextPodSuffix);
+          healPods[0] = { id: newId, node: oldNode, ip: newIp, status: 'ContainerCreating', restarts: 0, note: 'ReplicaSet 自動補建的新 Pod' };
+          logHeal('ReplicaSet 補建全新 Pod ' + newId + ' (' + newIp + ')...', 'warn');
+          renderHealCluster();
+        }, 1000));
+
+        healTimers.push(setTimeout(function () {
+          healPods[0].status = 'Ready';
+          healPods[0].note = '新 Pod 就緒，自動接手流量';
+          logHeal(healPods[0].id + ' 就緒並註冊至 Service Endpoints！', 'ok');
+          renderHealCluster();
+        }, 2200));
+      });
+
+      document.getElementById('btn-fault-node').addEventListener('click', function () {
+        var n2 = healNodes[1];
+        if (n2.status === 'Ready') {
+          n2.status = 'NotReady';
+          document.getElementById('btn-fault-node').textContent = '✓ 恢復 worker-node-2';
+          var affected = healPods.filter(function (p) { return p.node === 'worker-node-2'; });
+          affected.forEach(function (p) {
+            p.status = 'NodeLost';
+            p.note = '所在節點失聯，Service 摘除流量';
+          });
+          logHeal('worker-node-2 離線 (NotReady)！Node Controller 標記異常，ReplicaSet 準備在其他健康節點補建。', 'err');
+          renderHealCluster();
+
+          healTimers.push(setTimeout(function () {
+            healPods = healPods.filter(function (p) { return p.node !== 'worker-node-2'; });
+            var newId = 'web-pod-' + (nextPodSuffix++);
+            healPods.push({ id: newId, node: 'worker-node-1', ip: '10.244.1.' + (20 + nextPodSuffix), status: 'Ready', restarts: 0, note: '跨節點自動補建至 worker-node-1' });
+            logHeal('Scheduler 將替補 Pod ' + newId + ' 排程到健康的 worker-node-1，維持 3 副本不中斷！', 'ok');
+            renderHealCluster();
+          }, 1500));
+        } else {
+          n2.status = 'Ready';
+          document.getElementById('btn-fault-node').textContent = '🔌 讓 worker-node-2 離線';
+          logHeal('worker-node-2 已重新上線 (Ready)，未來新 Pod 可再次排程至此節點。', 'ok');
+          renderHealCluster();
+        }
+      });
+
+      document.getElementById('btn-heal-cluster-reset').addEventListener('click', resetHealCluster);
+
+      // Tab switcher
+      document.querySelectorAll('[data-l6tab]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var t = b.getAttribute('data-l6tab');
+          document.querySelectorAll('[data-l6tab]').forEach(function (x) { x.classList.toggle('active', x === b); });
+          document.getElementById('panel-hpa').classList.toggle('hidden', t !== 'hpa');
+          document.getElementById('panel-heal').classList.toggle('hidden', t !== 'heal');
+          if (t === 'heal') requestAnimationFrame(drawHealTraffic);
+          else renderHpa();
+        });
+      });
+
+      window.addEventListener('resize', drawHealTraffic);
+      window.addEventListener('k8s-themechange', function () {
+        renderHpaChart();
+        drawHealTraffic();
+      });
+
+      initHpa();
+      resetHealCluster();
+    })();
+  </script>
+</body>
+</html>
